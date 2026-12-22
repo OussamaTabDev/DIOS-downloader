@@ -50,6 +50,8 @@ const SSE_EXT: &str = include_str!("../../assets/web/htmx-sse.js");
 const MORPH: &str = include_str!("../../assets/web/idiomorph-ext.min.js");
 const ICON: &[u8] = include_bytes!("../../assets/img/icon-window.png");
 const LOGO: &[u8] = include_bytes!("../../assets/img/logo.png");
+const LOGO_SVG: &[u8] = include_bytes!("../../assets/img/logo.svg");
+const LOGO_DARK_SVG: &[u8] = include_bytes!("../../assets/img/logo-dark.svg");
 const FONT: &[u8] = include_bytes!("../../assets/web/outfit-700.woff2");
 
 pub fn router(app: Shared) -> Router {
@@ -72,7 +74,6 @@ pub fn router(app: Shared) -> Router {
     let r = torrent::routes(r);
     let r = update::routes(r);
     let r = windows::routes(r);
-    let r = misc::routes(r);
     r.layer(middleware::from_fn_with_state(app.clone(), guard)).with_state(app)
 }
 
@@ -186,6 +187,8 @@ async fn static_file(axum::extract::Path(name): axum::extract::Path<String>) -> 
         "idiomorph-ext.min.js" => ("text/javascript; charset=utf-8", Body::from(MORPH)),
         "icon.png" => ("image/png", Body::from(ICON)),
         "logo.png" => ("image/png", Body::from(LOGO)),
+        "logo.svg" => ("image/svg+xml", Body::from(LOGO_SVG)),
+        "logo-dark.svg" => ("image/svg+xml", Body::from(LOGO_DARK_SVG)),
         "outfit-700.woff2" => ("font/woff2", Body::from(FONT)),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

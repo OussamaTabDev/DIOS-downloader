@@ -26,6 +26,14 @@ const ytCalls = []; const browserDl = []; let appDown = false;
 const fetch = async (url, opts = {}) => {
   if (url.endsWith("/ping") && pingExt) return { ok: true, status: 200, json: async () => ({ ext: pingExt }) };
   if (url.endsWith("/add")) { if (appDown) throw new TypeError("Failed to fetch"); sent.push(JSON.parse(opts.body)); }
+  if (url.endsWith("/config")) return { ok: true, status: 200, json: async () => ({
+    captureExts: ["exe", "pdf", "zip"],
+    skipSites: ["blocked.example"],
+    skipAddresses: ["https://example.com/private/*"],
+    skipKey: "alt",
+    forceKey: "ctrl",
+    panel: { enabled: true, skipSites: [] },
+  }) };
   if (url.endsWith("/resolve")) {
     ytCalls.push(JSON.parse(opts.body));
     await new Promise((r) => setTimeout(r, 30)); // yt-dlp takes a moment
@@ -66,6 +74,41 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   assert.strictEqual(req.fileName, "Cool video [1080p].mp4");
   assert.strictEqual(req.userAgent, "TestUA");
   console.log("sent to app:", req.fileName, "| audio:", !!req.audioUrl);
+
+  // direct file links are routed before the browser can open its Save As window
+  const direct = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/BatiieSetup.exe", fileName: "BatiieSetup.exe", referrer: "https://example.com/downloads" },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(direct.handled, true);
+  assert.strictEqual(sent[sent.length - 1].url, "https://example.com/BatiieSetup.exe");
+  assert.strictEqual(sent[sent.length - 1].referrer, "https://example.com/downloads");
+  const ignoredLink = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/readme.txt", fileName: "readme.txt" },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(ignoredLink.handled, false, "unconfigured file types stay in the browser");
+  const skippedSite = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://blocked.example/setup.exe", fileName: "setup.exe" },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(skippedSite.handled, false, "excluded sites stay in the browser");
+  const skippedAddress = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/private/setup.exe", fileName: "setup.exe" },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(skippedAddress.handled, false, "excluded addresses stay in the browser");
+  const skippedKey = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/BatiieSetup.exe", fileName: "BatiieSetup.exe", alt: true },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(skippedKey.handled, false, "the browser-only modifier keeps its existing meaning");
+  const forcedLink = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/unknown", fileName: "unknown", ctrl: true },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(forcedLink.handled, true, "the force modifier can capture an extensionless link");
+  localStore.minSizeKB = 10;
+  const sizeFiltered = await new Promise((resolve) => listeners.msg(
+    { type: "dios-capture-click", url: "https://example.com/BatiieSetup.exe", fileName: "BatiieSetup.exe" },
+    { tab: { id: 7, url: tabUrl } }, resolve));
+  assert.strictEqual(sizeFiltered.handled, false, "the configured size threshold keeps direct links in the browser");
+  delete localStore.minSizeKB;
+  console.log("direct links: captured before browser UI, with app type/site/key/size rules preserved");
 
   // navigating to another video clears the list
   tabUrl = "https://www.youtube.com/watch?v=BBBBBBBBBBB";
@@ -112,6 +155,26 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   assert.strictEqual(req3.sourcePage, "https://www.instagram.com/reel/C1abcDEF/");
   assert.strictEqual(req3.referrer, "https://www.instagram.com/reel/C1abcDEF/");
   console.log("Instagram reel via app:", req3.fileName);
+
+  // Short audio is useful sound content; equally small video segments remain noise.
+  tabMsgs.length = 0;
+  listeners.headers({ tabId: 9, statusCode: 200, url: "https://audio.example/notification.mp3", responseHeaders: [
+    { name: "Content-Type", value: "audio/mpeg" }, { name: "Content-Length", value: "24000" },
+  ] });
+  await tick();
+  const audioMessage = tabMsgs[tabMsgs.length - 1];
+  assert(audioMessage.items.some((i) => i.url === "https://audio.example/notification.mp3" && i.ext === "mp3"), "small audio is available to the popup");
+  listeners.headers({ tabId: 9, statusCode: 200, url: "https://video.example/ad.mp4", responseHeaders: [
+    { name: "Content-Type", value: "video/mp4" }, { name: "Content-Length", value: "24000" },
+  ] });
+  await tick();
+  assert(!tabMsgs.some((m) => m.items.some((i) => i.url === "https://video.example/ad.mp4")), "small video remains filtered out");
+  const audioResult = await new Promise((resolve) => listeners.msg(
+    { type: "dios-download", item: audioMessage.items[0], title: "Notification" },
+    { tab: { id: 9, url: "https://audio.example/player" } }, resolve));
+  assert.strictEqual(audioResult.ok, true);
+  assert.strictEqual(sent[sent.length - 1].url, "https://audio.example/notification.mp3");
+  console.log("small audio: detected and sent to Batiie; small video remains filtered");
   // browser downloads: only new ones, each once, no loop when the app fails
   const now = new Date().toISOString();
   const dl = async (o) => { await listeners.dl({ id: Math.random(), state: "in_progress", startTime: now, ...o }); await tick(); };

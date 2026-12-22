@@ -21,8 +21,6 @@ pub struct WinSpec {
     pub min_h: f64,
     /// stays above the other windows (the questions that must not be missed)
     pub on_top: bool,
-    /// opens under the mouse pointer (otherwise in the middle of the screen the pointer is on)
-    pub at_cursor: bool,
 }
 
 /// What the program asks the window to do.
@@ -41,7 +39,7 @@ pub enum ShellCmd {
     /// hide the window (the program keeps running in the tray)
     Hide,
     Quit,
-    #[allow(dead_code)] // the window title is only set by the native window
+    /// the window title is only set by the native window
     Title(String),
 }
 

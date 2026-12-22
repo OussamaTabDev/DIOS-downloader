@@ -46,6 +46,12 @@ msgstr "حذف من قائمة الانتظار"
 msgid "Copy address"
 msgstr "نسخ الرابط"
 
+msgid "Copy file path"
+msgstr "نسخ مسار الملف"
+
+msgid "Already downloading"
+msgstr "جارٍ التحميل بالفعل"
+
 msgid "Check file (SHA-256)"
 msgstr "فحص الملف (SHA-256)"
 
@@ -268,6 +274,9 @@ msgstr "صفحة الويب الأصلية"
 msgid "Toolbar"
 msgstr "شريط الأدوات"
 
+msgid "Tools"
+msgstr "الأدوات"
+
 msgid "Large buttons"
 msgstr "أزرار كبيرة"
 
@@ -421,6 +430,12 @@ msgstr "أفلت للإضافة إلى Batiie"
 msgid "Download File Info"
 msgstr "معلومات ملف التحميل"
 
+msgid "Advanced options"
+msgstr "خيارات متقدمة"
+
+msgid "Clear filter"
+msgstr "مسح التصفية"
+
 msgid "URL"
 msgstr "الرابط"
 
@@ -534,6 +549,9 @@ msgstr "حجم الملف"
 
 msgid "Downloaded"
 msgstr "تم تحميل"
+
+msgid "Average speed"
+msgstr "متوسط السرعة"
 
 msgid "Resume capability"
 msgstr "إمكانية الاستئناف"
@@ -1355,20 +1373,20 @@ msgid "Support with PayPal"
 msgstr "ادعم عبر PayPal"
 
 # Batiie 2.0.0
-msgid "Slow by name. Fast by nature."
-msgstr "بطيء بالاسم. سريع بالفعل."
+msgid "A simpler way to manage downloads."
+msgstr "طريقة أبسط لإدارة التنزيلات."
 
-msgid "Nothing to race today.\nPaste a link, click “Add URL”, or send a download from your browser."
-msgstr "لا شيء للتسابق اليوم.\nالصق رابطاً أو اضغط «إضافة رابط» أو أرسل تحميلاً من المتصفح."
+msgid "No downloads yet.\nPaste a link, choose Add URL, or send a download from your browser."
+msgstr "لا توجد تنزيلات بعد.\nالصق رابطاً، أو اختر «إضافة رابط»، أو أرسل تنزيلًا من متصفحك."
 
-msgid "That download hit a bump: {}. Try again?"
-msgstr "هذا التحميل واجه عقبة: {}. أعد المحاولة؟"
+msgid "Download failed: {}"
+msgstr "فشل التنزيل: {}"
 
 msgid "Batiie {} is ready."
 msgstr "Batiie {} جاهز."
 
-msgid "Batiie means “slow” in Arabic (بطيء). Don't judge a snail by its speed: it downloads over up to 32 connections at once."
-msgstr "Batiie تعني «بطيء» بالعربية. لا تحكم على الحلزون من سرعته: فهو يحمّل عبر 32 اتصالاً في وقت واحد."
+msgid "Use the search box to filter downloads by file name or address."
+msgstr "استخدم مربع البحث لتصفية التنزيلات حسب اسم الملف أو العنوان."
 
 msgid "DIOS Downloader is now Batiie — new name, new logo, new colors. Your settings and downloads were carried over."
 msgstr "أصبح DIOS Downloader الآن Batiie — اسم جديد وشعار جديد وألوان جديدة. تم نقل إعداداتك وتحميلاتك."
@@ -1391,8 +1409,8 @@ msgstr "اضغط F1 لعرض كل اختصارات لوحة المفاتيح."
 msgid "The main window remembers its size and position."
 msgstr "النافذة الرئيسية تتذكر حجمها وموضعها."
 
-msgid "The “Add to browser” extension is now called Batiie Connect."
-msgstr "إضافة «أضف إلى المتصفح» أصبحت تُسمّى Batiie Connect."
+msgid "The “Add to browser” extension is now called Batiie Tentacles."
+msgstr "إضافة «أضف إلى المتصفح» أصبحت تُسمّى Batiie Tentacles."
 
 msgid "Faster list updates, and almost no idle work with thousands of downloads."
 msgstr "تحديثات أسرع للقائمة وشبه انعدام للعمل في وضع الخمول مع آلاف التحميلات."

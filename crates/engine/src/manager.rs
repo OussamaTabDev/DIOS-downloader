@@ -95,10 +95,16 @@ pub struct Manager {
 /// Default place for settings.json and downloads.json
 /// (%APPDATA%\Batiie\Batiie\data on Windows, ~/.local/share/batiie on Linux).
 ///
+/// `BATIIE_DATA_DIR` overrides it (tests, portable use). The old `DIOS_DATA_DIR` is still
+/// honoured so existing scripts keep working.
+///
 /// The program used to be called "DIOS Downloader" and kept its data in another folder. On the
 /// first start under the new name that folder is carried over (moved when possible, otherwise
 /// copied and left in place), so settings, queues, logins and the download list survive.
 pub fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("BATIIE_DATA_DIR").or_else(|| std::env::var_os("DIOS_DATA_DIR")) {
+        return PathBuf::from(dir);
+    }
     let dir = directories::ProjectDirs::from("com", "Batiie", "Batiie")
         .map(|p| p.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("batiie-data"));
@@ -346,7 +352,7 @@ impl Manager {
             status: if req.start { Status::Queued } else { Status::Paused },
             error: None,
             headers: req.headers,
-            connections: req.connections.unwrap_or(settings.connections()).clamp(1, 32),
+            connections: req.connections.unwrap_or(settings.default_connections()).clamp(1, 32),
             category,
             added_at: Utc::now(),
             finished_at: None,
@@ -400,8 +406,12 @@ impl Manager {
     /// window. The torrent itself was already read (its metadata is in the
     /// request); here it becomes a list entry like every other download.
     pub fn add_torrent(self: &Arc<Self>, req: TorrentRequest) -> anyhow::Result<DownloadId> {
+        if req.files.is_empty() {
+            anyhow::bail!("select at least one file to download");
+        }
         let settings = self.settings();
-        let wanted = req.meta.size_of(&req.files);
+        let sizes: Vec<_> = req.meta.files.iter().map(|file| file.size).collect();
+        let wanted = selected_torrent_size(&req.files, &sizes)?;
 
         // the name: the torrent's own, or the single file's name; a torrent
         // with many files gets a folder of its own inside the chosen one
@@ -423,6 +433,9 @@ impl Manager {
         };
 
         let mut inner = self.inner.lock().unwrap();
+        if inner.entries.values().any(|e| e.rec.torrent.as_ref().is_some_and(|t| t.info_hash == req.meta.info_hash)) {
+            anyhow::bail!("this torrent is already in the download list");
+        }
         let name = free_name(&inner, &req.save_dir, &wanted_name);
         let work_dir =
             if multi { req.save_dir.join(&name) } else { req.save_dir.clone() };
@@ -509,24 +522,38 @@ impl Manager {
         Ok(id)
     }
 
-    /// Which files of a torrent to download (empty = all of them). Works
-    /// while it runs: the session starts / stops the files at once.
-    pub fn set_torrent_files(&self, id: DownloadId, files: Vec<usize>) {
-        let hash = {
-            let mut inner = self.inner.lock().unwrap();
-            let mut hash = None;
-            if let Some(e) = inner.entries.get_mut(&id) {
-                if let Some(t) = &mut e.rec.torrent {
-                    t.files = files.clone();
-                    hash = Some(t.info_hash.clone());
-                }
-            }
-            inner.dirty = true;
-            hash
+    /// Change the selected files of a torrent. Empty selections are invalid.
+    pub async fn set_torrent_files(&self, id: DownloadId, files: Vec<usize>) -> anyhow::Result<()> {
+        let (hash, size) = {
+            let inner = self.inner.lock().unwrap();
+            let e = inner.entries.get(&id).ok_or_else(|| anyhow!("download was removed"))?;
+            let t = e.rec.torrent.as_ref().ok_or_else(|| anyhow!("download is not a torrent"))?;
+            let sizes: Vec<_> = t.file_list.iter().map(|f| f.size).collect();
+            let size = selected_torrent_size(&files, &sizes)?;
+            (t.info_hash.clone(), size)
         };
-        let Some(hash) = hash else { return };
-        let engine = self.torrents.clone();
-        self.rt.spawn(async move { engine.update_files(&hash, files).await });
+        self.torrents.update_files(&hash, files.clone()).await?;
+        let have = self.torrent_have(id);
+        let selected_have: u64 = files.iter().filter_map(|&i| have.get(i).copied()).sum();
+        let mut inner = self.inner.lock().unwrap();
+        let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download was removed"))?;
+        let t = e.rec.torrent.as_mut().ok_or_else(|| anyhow!("download is not a torrent"))?;
+        if t.info_hash != hash { anyhow::bail!("torrent changed while updating its selection"); }
+        t.files = files;
+        t.total_size = size;
+        e.rec.total_size = Some(size);
+        e.rec.downloaded = selected_have.min(size);
+        e.progress.bytes.store(e.rec.downloaded, Ordering::Relaxed);
+        if e.rec.status == Status::Completed && e.rec.downloaded < size {
+            e.rec.status = Status::Paused;
+            e.rec.finished_at = None;
+        }
+        if e.rec.status == Status::Downloading && e.rec.downloaded >= size {
+            e.rec.status = Status::Completed;
+            e.rec.finished_at = Some(Utc::now());
+        }
+        inner.dirty = true;
+        Ok(())
     }
 
     /// How much of every file of a torrent is on the disk, aligned with the
@@ -1482,7 +1509,7 @@ impl Manager {
                     part_path: part.clone(),
                     connections: rec.connections,
                     min_split: settings.min_split(),
-                    retries: settings.retries,
+                    retries: settings.transport_retries(),
                     progress_base: 0,
                     max_request: http_download::max_request_for(rec.request_url()),
                     limiter: limiter.clone(),
@@ -1497,7 +1524,7 @@ impl Manager {
                     output: part.clone(),
                     temp_dir: rec.hls_temp_dir(),
                     connections: rec.connections,
-                    retries: settings.retries,
+                    retries: settings.transport_retries(),
                     limiter: limiter.clone(),
                 };
                 hls::run(self.shared.clone(), job, progress, cancel).await?;
@@ -1526,20 +1553,15 @@ impl Manager {
         system::check_room(&entry.work_dir, wanted.saturating_sub(rec.downloaded), Some(wanted))
             .map_err(|m| anyhow!(m))?;
 
-        let mut handle = engine.add_paused(&entry.source, &entry.work_dir, entry.files.clone(), limits).await?;
-        // the folder changed in the "Add torrent" window after the torrent
-        // was read: put it into the session again, with the folder of now
+        let handle = engine.add_paused(&entry.source, &entry.work_dir, entry.files.clone(), limits).await?;
         if handle.output_folder() != entry.work_dir {
-            engine.remove(&entry.info_hash, false).await;
-            handle = engine.add_paused(&entry.source, &entry.work_dir, entry.files.clone(), limits).await?;
+            anyhow::bail!("torrent is already managed in a different output folder");
         }
         let session = engine.session(limits).await?;
         // the torrent may already be in the session (the "Add torrent"
         // window put it there to read its contents): its file selection is
         // whatever it had, so the record's own selection is applied for sure
-        if !entry.files.is_empty() {
-            engine.update_files(&entry.info_hash, entry.files.clone()).await;
-        }
+        engine.update_files(&entry.info_hash, entry.files.clone()).await?;
         if handle.is_paused() {
             session.unpause(&handle).await.context("could not start the torrent")?;
         }
@@ -1564,7 +1586,14 @@ impl Manager {
             }
             let checking = torrent::is_checking(&stats);
             progress.checking.store(checking, Ordering::Relaxed);
-            let have = torrent::selected_have(&stats, &entry.files, wanted).min(wanted);
+            let (selection, wanted) = {
+                let inner = self.inner.lock().unwrap();
+                let Some(t) = inner.entries.get(&id).and_then(|e| e.rec.torrent.as_ref()) else {
+                    anyhow::bail!("download was removed");
+                };
+                (t.files.clone(), t.total_size)
+            };
+            let have = torrent::selected_have(&stats, &selection, wanted).min(wanted);
             progress.bytes.store(have, Ordering::Relaxed);
             if let Some(live) = &stats.live {
                 progress.connections.store(live.snapshot.peer_stats.live, Ordering::Relaxed);
@@ -1575,7 +1604,7 @@ impl Manager {
                 progress.up_bps.store(0, Ordering::Relaxed);
             }
             progress.uploaded.store(stats.uploaded_bytes, Ordering::Relaxed);
-            if stats.finished && !checking && have >= wanted {
+            if !checking && have >= wanted {
                 break;
             }
         }
@@ -1804,7 +1833,7 @@ impl Manager {
                 part_path: rec.video_part_path(),
                 connections: rec.connections,
                 min_split: settings.min_split(),
-                retries: settings.retries,
+                retries: settings.transport_retries(),
                 progress_base: 0,
                 max_request: http_download::max_request_for(&vp.final_url),
                 limiter: limiter.clone(),
@@ -1904,8 +1933,11 @@ impl Manager {
         let s = self.settings.read().unwrap();
         if !s.quota_on || s.quota_mb == 0 {
             inner.quota_log.clear();
-            if inner.quota_blocked {
+            if inner.quota_blocked || !inner.quota_paused.is_empty() {
+                // the limit was turned off: give back what it stopped
                 inner.quota_blocked = false;
+                release_quota_paused(inner);
+                inner.dirty = true;
             }
             return;
         }
@@ -1941,14 +1973,7 @@ impl Manager {
             inner.dirty = true;
         } else if used < limit && inner.quota_blocked {
             inner.quota_blocked = false;
-            for id in std::mem::take(&mut inner.quota_paused) {
-                if let Some(e) = inner.entries.get_mut(&id) {
-                    if e.rec.status == Status::Paused {
-                        e.rec.status = Status::Queued;
-                        e.rec.error = None;
-                    }
-                }
-            }
+            release_quota_paused(inner);
             inner.dirty = true;
         }
     }
@@ -2050,6 +2075,85 @@ impl Manager {
     }
 }
 
+fn selected_torrent_size(files: &[usize], sizes: &[u64]) -> anyhow::Result<u64> {
+    if files.is_empty() {
+        anyhow::bail!("select at least one file to download");
+    }
+    if files.iter().any(|&i| i >= sizes.len()) {
+        anyhow::bail!("selected torrent file is out of range");
+    }
+    if files.iter().enumerate().any(|(position, index)| files[..position].contains(index)) {
+        anyhow::bail!("a torrent file was selected more than once");
+    }
+    Ok(files.iter().map(|&i| sizes[i]).sum())
+}
+
+#[cfg(test)]
+mod torrent_selection_tests {
+    use super::selected_torrent_size;
+
+    #[test]
+    fn selection_size_tracks_only_selected_files_and_rejects_invalid_selection() {
+        let sizes = [17, 29, 43];
+        assert_eq!(selected_torrent_size(&[0, 2], &sizes).unwrap(), 60);
+        assert!(selected_torrent_size(&[], &sizes).is_err());
+        assert!(selected_torrent_size(&[3], &sizes).is_err());
+        assert!(selected_torrent_size(&[1, 1], &sizes).is_err());
+    }
+}
+
+#[cfg(test)]
+mod torrent_live_selection_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn selection_updates_saved_totals_and_rejects_empty_out_of_range_and_duplicate() {
+        let root = std::env::temp_dir().join(format!("batiie-manager-torrent-selection-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let download_dir = root.join("downloads");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("settings.json"), serde_json::json!({
+            "version": 2,
+            "download_dir": download_dir,
+        }).to_string()).unwrap();
+        let source = root.join("source.torrent");
+        std::fs::write(&source, b"fixture metainfo placeholder").unwrap();
+        let mgr = Manager::new(Handle::current(), data_dir.clone()).unwrap();
+        let request = TorrentRequest {
+            source: TorrentSource::Torrent(source),
+            meta: torrent::TorrentMeta {
+                name: "fixture".into(),
+                info_hash: "0123456789abcdef0123456789abcdef01234567".into(),
+                total_size: 8,
+                files: vec![
+                    torrent::TorrentFileInfo { index: 0, path: "one.txt".into(), size: 5 },
+                    torrent::TorrentFileInfo { index: 1, path: "two.txt".into(), size: 3 },
+                ],
+            },
+            files: vec![0, 1],
+            save_dir: download_dir,
+            queue: None,
+            description: None,
+            start: false,
+        };
+        let id = mgr.add_torrent(request.clone()).unwrap();
+        assert!(mgr.add_torrent(request).is_err());
+
+        mgr.set_torrent_files(id, vec![1]).await.unwrap();
+        let view = mgr.get(id).unwrap();
+        assert_eq!(view.total_size, Some(3));
+        assert_eq!(view.torrent.unwrap().files, vec![1]);
+        assert!(mgr.set_torrent_files(id, Vec::new()).await.is_err());
+        assert!(mgr.set_torrent_files(id, vec![2]).await.is_err());
+        let view = mgr.get(id).unwrap();
+        assert_eq!(view.total_size, Some(3));
+        assert_eq!(view.torrent.unwrap().files, vec![1]);
+        drop(mgr);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// The name a torrent shows in the list: the torrent's own, or the name of
 /// its only file.
 fn torrent_display_name(meta: &crate::torrent::TorrentMeta) -> String {
@@ -2060,6 +2164,19 @@ fn torrent_display_name(meta: &crate::torrent::TorrentMeta) -> String {
         filename::sanitize(base)
     } else {
         filename::sanitize(&meta.name)
+    }
+}
+
+/// Put the downloads stopped by the quota back in the queue (those the user
+/// did not pause or remove in the meantime).
+fn release_quota_paused(inner: &mut Inner) {
+    for id in std::mem::take(&mut inner.quota_paused) {
+        if let Some(e) = inner.entries.get_mut(&id) {
+            if e.rec.status == Status::Paused {
+                e.rec.status = Status::Queued;
+                e.rec.error = None;
+            }
+        }
     }
 }
 

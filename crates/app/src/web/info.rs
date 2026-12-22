@@ -176,7 +176,7 @@ fn col_label(k: &str) -> String {
         "status" => "Status",
         "progress" => "Progress bar",
         "eta" => "Time left",
-        "speed" => "Transfer rate",
+        "speed" => "Speed / Rate",
         "last" => "Last Try Date",
         "desc" => "Description",
         "added" => "Date Added",
@@ -499,12 +499,12 @@ async fn category_delete(State(app): State<Shared>, Path(name): Path<String>) ->
 const WHATS_NEW: [&str; 9] = [
     "DIOS Downloader is now Batiie — new name, new logo, new colors. Your settings and downloads were carried over.",
     "Every window is a window of its own now: it can sit on another workspace or screen, and can be resized.",
-    "“Download File Info” and “Download complete” open under the mouse pointer and stay on top.",
+    "Windows open in the middle of the screen; only the main window can be maximized.",
     "The progress window shows a live speed graph and a shell-shaped progress ring.",
     "Quick buttons (pause, resume, open, folder) on the line under the pointer, and a speed graph in the status bar.",
     "Press F1 to see all keyboard shortcuts.",
     "The main window remembers its size and position.",
-    "The “Add to browser” extension is now called Batiie Connect.",
+    "The “Add to browser” extension is now called Batiie Tentacles.",
     "Faster list updates, and almost no idle work with thousands of downloads.",
 ];
 
@@ -535,7 +535,7 @@ pub const TIPS: [&str; 16] = [
     "Right click a category in the sidebar > Properties to change its file types and its own folder.",
     "View > Columns shows more columns, like Date Added, Save To and Referer.",
     "Tasks > Run site grabber collects every image, video or archive of a web site.",
-    "Batiie means “slow” in Arabic (بطيء). Don't judge a snail by its speed: it downloads over up to 32 connections at once.",
+    "Use the search box to filter downloads by file name or address.",
 ];
 
 fn tip_body(app: &App, oob: bool) -> Markup {
@@ -620,7 +620,6 @@ async fn tips_close(State(app): State<Shared>, Form(p): Params) -> Response {
 
 async fn about_dialog() -> Response {
     let link = |url: &str, label: &str| html! { a href="#" data-ext=(url) { (label) } };
-    let ar = crate::i18n::current() == "ar";
     modal(dialog(
         "d-about",
         &t("About Batiie"),
@@ -628,19 +627,18 @@ async fn about_dialog() -> Response {
         None,
         html! {
             div class="dlg-body about" {
-                img class="about-logo" src="/static/logo.png" alt="Batiie";
+                img class="about-logo logo-light" src="/static/logo.svg" alt="Batiie";
+                img class="about-logo logo-dark" src="/static/logo-dark.svg" alt="Batiie";
                 div class="wm-big" { "batiie" }
                 div class="muted" { (tf("Version {}", &[&env!("CARGO_PKG_VERSION")])) }
-                div class="tagline" { (t("Slow by name. Fast by nature.")) }
-                @if !ar { div class="tag-ar" lang="ar" dir="rtl" { "بطيء بالاسم. سريع فالتحميل." } }
-                div class="muted" style="margin-top:6px" { (t("Coded by Batiie Team")) }
+                div class="muted" style="margin-top:6px" { (t("Coded by Batiie Team (DigstenOs)")) }
                 div class="row-flex" style="justify-content:center" {
                     (link("https://github.com/OussamaTabDev/DIOS-downloader", "GitHub"))
                     span class="muted" { "·" }
-                    (link("https://www.facebook.com/profile.php?id=61558130707674", "Facebook"))
+                    (link("https://www.facebook.com/ostabdev", "Facebook"))
                 }
-                p class="muted" style="margin:14px 0 4px" { (t("Like Batiie? You can support its development:")) }
-                a class="btn primary" href="#" data-ext="https://www.paypal.com/paypalme/ahmedezzat99" { (t("Support with PayPal")) }
+                // p class="muted" style="margin:14px 0 4px" { (t("Like Batiie? You can support its development:")) }
+                // a class="btn primary" href="#" data-ext="https://www.paypal.com/paypalme/ahmedezzat99" { (t("Support with PayPal")) }
             }
             (footer(html! { span class="sp" {} (btn_close(&t("Close"))) }))
         },

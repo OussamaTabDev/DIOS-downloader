@@ -19,6 +19,7 @@ type ManagedTorrentHandle = Arc<librqbit::ManagedTorrent>;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex as AsyncMutex;
 use std::time::Duration;
 
 /// How long a magnet link may take to find its torrent info (DHT / trackers).
@@ -79,11 +80,12 @@ impl TorrentLimits {
 pub struct TorrentEngine {
     data_dir: PathBuf,
     session: Mutex<Option<Arc<Session>>>,
+    session_init: AsyncMutex<()>,
 }
 
 impl TorrentEngine {
     pub fn new(data_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { data_dir, session: Mutex::new(None) })
+        Arc::new(Self { data_dir, session: Mutex::new(None), session_init: AsyncMutex::new(()) })
     }
 
     /// Where the app keeps the .torrent files it was given, so a download
@@ -97,6 +99,10 @@ impl TorrentEngine {
     /// The shared session: DHT, a TCP + uTP listener with UPnP port
     /// mapping, trackers. Created on first use with the current settings.
     pub async fn session(&self, limits: TorrentLimits) -> anyhow::Result<Arc<Session>> {
+        if let Some(s) = self.session.lock().unwrap().clone() {
+            return Ok(s);
+        }
+        let _init = self.session_init.lock().await;
         if let Some(s) = self.session.lock().unwrap().clone() {
             return Ok(s);
         }
@@ -121,6 +127,38 @@ impl TorrentEngine {
     /// The running session, if there is one (to pause / remove torrents).
     pub fn session_if_running(&self) -> Option<Arc<Session>> {
         self.session.lock().unwrap().clone()
+    }
+
+    /// Resolve metadata without registering a managed torrent or creating payload files.
+    /// Local torrent files are parsed locally; magnet metadata discovery is bounded.
+    pub async fn resolve_metadata(
+        &self,
+        source: &TorrentSource,
+        limits: TorrentLimits,
+    ) -> anyhow::Result<TorrentMeta> {
+        let result = tokio::time::timeout(RESOLVE_TIMEOUT, async {
+            let session = self.session(limits).await?;
+            let add = match source {
+                TorrentSource::Torrent(p) => AddTorrent::from_local_filename(&p.display().to_string())
+                    .with_context(|| format!("could not read {}", p.display()))?,
+                TorrentSource::Magnet(m) => AddTorrent::from_url(m.clone()),
+            };
+            let opts = AddTorrentOptions { list_only: true, ..Default::default() };
+            match session.add_torrent(add, Some(opts)).await? {
+                AddTorrentResponse::ListOnly(r) => Ok(TorrentMeta {
+                    name: r.info.name().map(|n| n.into_owned()).unwrap_or_else(|| "torrent".into()),
+                    info_hash: r.info_hash.as_string(),
+                    total_size: r.info.lengths().total_length(),
+                    files: r.info.iter_file_details().enumerate().map(|(index, f)| TorrentFileInfo {
+                        index, path: f.filename.to_string(), size: f.len,
+                    }).collect(),
+                }),
+                AddTorrentResponse::Added(_, _) | AddTorrentResponse::AlreadyManaged(_, _) => {
+                    bail!("metadata resolution unexpectedly managed the torrent")
+                }
+            }
+        }).await;
+        result.map_err(|_| anyhow!("took too long to resolve torrent metadata - check the link and try again"))?
     }
 
     /// Add the torrent (or find the one already in the session) in a paused
@@ -192,12 +230,21 @@ impl TorrentEngine {
     }
 
     /// Change which files of a torrent are downloaded (empty = all of them).
-    pub async fn update_files(&self, info_hash_hex: &str, files: Vec<usize>) {
-        let Some(session) = self.session_if_running() else { return };
-        let Ok(hash) = parse_info_hash(info_hash_hex) else { return };
-        let Some(handle) = session.get(librqbit::api::TorrentIdOrHash::Hash(hash)) else { return };
-        let set: std::collections::HashSet<usize> = files.into_iter().collect();
-        let _ = session.update_only_files(&handle, &set).await;
+    pub async fn update_files(&self, info_hash_hex: &str, files: Vec<usize>) -> anyhow::Result<()> {
+        let Some(session) = self.session_if_running() else { return Ok(()) };
+        let hash = parse_info_hash(info_hash_hex)?;
+        let Some(handle) = session.get(librqbit::api::TorrentIdOrHash::Hash(hash)) else { return Ok(()) };
+        let file_count = handle.with_metadata(|m| m.file_infos.len())?;
+        if files.iter().any(|&index| index >= file_count) {
+            bail!("selected torrent file is out of range");
+        }
+        let set: std::collections::HashSet<usize> = if files.is_empty() {
+            (0..file_count).collect()
+        } else {
+            files.into_iter().collect()
+        };
+        session.update_only_files(&handle, &set).await.context("could not update selected torrent files")?;
+        Ok(())
     }
 }
 
@@ -265,7 +312,16 @@ pub fn selected_have(stats: &librqbit::TorrentStats, selection: &[usize], wanted
     if selection.is_empty() {
         return stats.progress_bytes;
     }
-    selection.iter().filter_map(|&i| stats.file_progress.get(i).copied()).sum()
+    selected_file_have(&stats.file_progress, selection)
+}
+
+fn selected_file_have(file_progress: &[u64], selection: &[usize]) -> u64 {
+    selection
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| !selection[..*position].contains(&selection[*position]))
+        .filter_map(|(_, &i)| file_progress.get(i).copied())
+        .sum()
 }
 
 /// Per-file have bytes, aligned with the file list (0 while checking).
@@ -291,5 +347,44 @@ mod tests {
         let r = l.ratelimits();
         assert_eq!(r.download_bps.map(|b| b.get()), Some(512_000));
         assert_eq!(r.upload_bps, None);
+    }
+
+    #[test]
+    fn selected_progress_counts_only_unique_selected_files() {
+        assert_eq!(selected_file_have(&[11, 23, 37], &[2, 0, 2]), 48);
+        assert_eq!(selected_file_have(&[11, 23, 37], &[9]), 0);
+    }
+
+    #[tokio::test]
+    async fn metadata_preview_does_not_add_a_managed_torrent_or_payload() {
+        let dir = std::env::temp_dir().join(format!("batiie-metadata-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let torrent_path = dir.join("fixture.torrent");
+        let payload_dir = dir.join("chosen-download-folder");
+        let mut metainfo = b"d4:infod5:filesl".to_vec();
+        metainfo.extend_from_slice(b"d6:lengthi5e4:pathl7:one.txtee");
+        metainfo.extend_from_slice(b"d6:lengthi3e4:pathl7:two.txtee");
+        metainfo.extend_from_slice(b"e4:name7:fixture12:piece lengthi16384e6:pieces20:");
+        metainfo.extend_from_slice(&[0; 20]);
+        metainfo.extend_from_slice(b"ee");
+        std::fs::write(&torrent_path, metainfo).unwrap();
+
+        let engine = TorrentEngine::new(dir.join("data"));
+        let meta = engine
+            .resolve_metadata(&TorrentSource::Torrent(torrent_path), TorrentLimits::default())
+            .await
+            .unwrap();
+        assert_eq!(meta.name, "fixture");
+        assert_eq!(meta.total_size, 8);
+        assert_eq!(meta.files.len(), 2);
+        assert_eq!(meta.files.iter().map(|file| file.size).collect::<Vec<_>>(), vec![5, 3]);
+        let session = engine.session_if_running().expect("metadata lookup starts the shared session");
+        let hash = parse_info_hash(&meta.info_hash).unwrap();
+        assert!(session.get(librqbit::api::TorrentIdOrHash::Hash(hash)).is_none());
+        assert!(!payload_dir.exists());
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

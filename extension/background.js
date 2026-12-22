@@ -373,7 +373,7 @@ async function itemsForTab(tabId) {
 async function pushToTab(tabId) {
   const items = await itemsForTab(tabId);
   const count = items.filter((i) => !i.disabled).length;
-  chrome.action.setBadgeBackgroundColor({ color: "#1f6feb" });
+  chrome.action.setBadgeBackgroundColor({ color: "#2563eb" });
   chrome.action.setBadgeText({ tabId, text: count ? String(count) : "" }).catch(() => {});
   chrome.tabs.sendMessage(tabId, { type: "dios-media", items }).catch(() => {});
 }
@@ -423,7 +423,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     const cr = /\/(\d+)\s*$/.exec(h["content-range"] || "");
     if (cr) size = Number(cr[1]);
     else if (h["content-length"]) size = Number(h["content-length"]);
-    if (isMedia && size > 0 && size < 300 * 1024) return; // tiny clips, ads, sounds
+    if (isMedia && !type.startsWith("audio/") && size > 0 && size < 300 * 1024) return; // tiny video clips and ads
 
     addMedia(d.tabId, {
       url,
@@ -686,6 +686,25 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   sendToApp({ url, referrer: info.pageUrl }).catch((e) => console.warn("Batiie:", e));
 });
 
+// A direct file-link click is handled before the browser can open its Save As UI.
+async function captureClickedLink(msg) {
+  const url = msg.url;
+  if (!url || !/^https?:/i.test(url)) return { handled: false };
+  const opts = await getOpts();
+  if (!opts.intercept || Number(opts.minSizeKB) > 0) return { handled: false };
+  const cfg = await getConfig();
+  const keys = { alt: !!msg.alt, ctrl: !!msg.ctrl, shift: !!msg.shift };
+  if (!wanted(cfg, url, msg.fileName, "", keys)) return { handled: false };
+  if (!(await appAlive()) || (await appSaysBrowser([url]))) return { handled: false };
+  try {
+    await sendToApp({ url, referrer: msg.referrer, fileName: msg.fileName });
+    return { handled: true };
+  } catch (e) {
+    // The app may have accepted the request even if the response was lost.
+    return { handled: !!(e && e.name === "AbortError") };
+  }
+}
+
 // ---------------------------------------------------------------- messages from page/popup
 
 function reply(promise, sendResponse) {
@@ -728,7 +747,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       lastKeys = { alt: !!msg.alt, ctrl: !!msg.ctrl, shift: !!msg.shift, at: Date.now() };
       return false;
     case "dios-config":
-      getConfig().then((cfg) => sendResponse((cfg && cfg.panel) || { enabled: true, skipSites: [] }));
+      Promise.all([getConfig(), getOpts(), appAlive()]).then(([cfg, opts, alive]) =>
+        sendResponse({
+          ...(cfg || {}),
+          panel: (cfg && cfg.panel) || { enabled: true, skipSites: [] },
+          intercept: !!opts.intercept && alive,
+          minSizeKB: Number(opts.minSizeKB) || 0,
+        })
+      );
+      return true;
+    case "dios-capture-click":
+      captureClickedLink(msg).then(sendResponse).catch(() => sendResponse({ handled: false }));
       return true;
     default:
       return false;

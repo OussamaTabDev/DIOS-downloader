@@ -24,7 +24,6 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/dlg/torrent/resolve", post(resolve))
         .route("/dlg/torrent/info", post(info_poll))
         .route("/dlg/torrent/summary", post(summary))
-        .route("/dlg/torrent/all", post(all_files))
         .route("/dlg/torrent/paste", post(paste_magnet))
         .route("/dlg/torrent/ok", post(confirm))
         .route("/dlg/torrent/cancel", post(cancel))
@@ -46,6 +45,7 @@ pub struct TorrentHub {
     preset: Option<TorrentSource>,
     pending: Option<PendingTorrent>,
     seq: u64,
+    source_revision: u64,
     resolving: bool,
     error: Option<String>,
     answer: Arc<Mutex<Answer>>,
@@ -88,7 +88,11 @@ fn source_of(p: &std::collections::HashMap<String, String>) -> Option<TorrentSou
     match get(p, "mode").as_str() {
         "1" => {
             let m = get(p, "magnet");
-            if m.starts_with("magnet:") {
+            if m.len() <= 4096
+                && !m.contains(char::is_whitespace)
+                && m.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"))
+                && url::Url::parse(&m).is_ok()
+            {
                 Some(TorrentSource::Magnet(m))
             } else if is_info_hash(&m) {
                 Some(TorrentSource::Magnet(format!("magnet:?xt=urn:btih:{m}")))
@@ -103,46 +107,35 @@ fn source_of(p: &std::collections::HashMap<String, String>) -> Option<TorrentSou
     }
 }
 
-/// Forget the torrent that was read for the window. It leaves the session, unless the
-/// download list already has it (its torrent must stay there).
+/// Invalidate an in-flight lookup. Preview only reads metadata; it never manages a
+/// torrent or writes payload files before the person chooses Start / Later.
 fn drop_pending(app: &App) {
-    let p = {
-        let mut h = hub(app);
-        h.torrent.seq += 1;
-        h.torrent.resolving = false;
-        h.torrent.error = None;
-        h.torrent.pending.take()
-    };
-    if let Some(p) = p {
-        if app.mgr.find_url(&p.source.display()).is_none() {
-            let hash = p.meta.info_hash.clone();
-            let engine = app.mgr.torrent_engine();
-            app.rt.spawn(async move { engine.remove(&hash, false).await });
-        }
-    }
+    let mut h = hub(app);
+    h.torrent.seq = h.torrent.seq.wrapping_add(1);
+    h.torrent.resolving = false;
+    h.torrent.error = None;
+    h.torrent.pending = None;
+    h.torrent.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
-/// Read what is inside the torrent (its metadata) in the background. A .torrent file has
-/// it at once; a magnet link asks the DHT / trackers and can take a minute.
-fn start_resolve(app: &App, source: TorrentSource, folder: PathBuf) {
+/// Read torrent metadata in the background without creating payload files.
+fn start_resolve(app: &App, source: TorrentSource) {
     drop_pending(app);
     let (seq, answer) = {
         let mut h = hub(app);
-        h.torrent.seq += 1;
+        h.torrent.seq = h.torrent.seq.wrapping_add(1);
         h.torrent.resolving = true;
         (h.torrent.seq, h.torrent.answer.clone())
     };
-    let _ = std::fs::create_dir_all(&folder);
     let engine = app.mgr.torrent_engine();
-    let s = app.mgr.settings();
-    let limits = TorrentLimits { download_kb: s.torrent_dl_limit_kb, upload_kb: s.torrent_ul_limit_kb };
+    let settings = app.mgr.settings();
+    let limits = TorrentLimits { download_kb: settings.torrent_dl_limit_kb, upload_kb: settings.torrent_ul_limit_kb };
     app.rt.spawn(async move {
-        let result = engine
-            .add_paused(&source, &folder, Vec::new(), limits)
-            .await
-            .and_then(|handle| batiie_engine::torrent::meta_of(&handle))
-            .map_err(|e| format!("{e:#}"));
-        *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, source, result));
+        let result = engine.resolve_metadata(&source, limits).await.map_err(|e| format!("{e:#}"));
+        let mut answer = answer.lock().unwrap_or_else(|e| e.into_inner());
+        if answer.as_ref().map_or(true, |(current, _, _)| *current < seq) {
+            *answer = Some((seq, source, result));
+        }
     });
 }
 
@@ -171,11 +164,10 @@ fn files_markup(meta: &TorrentMeta) -> Markup {
     html! {
         div id="tor-files" {
             div class="row-flex" style="margin-bottom:6px" {
-                button type="button" class="btn sm" data-checkall="#tor-files input[name=file]" data-state="1" { (t("Select all")) }
-                button type="button" class="btn sm" data-checkall="#tor-files input[name=file]" data-state="0" { (t("Select none")) }
-                span id="tor-sum" class="muted" {}
+                button type="button" class="btn sm" data-checkall="#tor-files input[name=file]" data-state="1" { (icon("check")) (t("Select all")) }
+                span id="tor-sum" class="muted" { (tf("{} of {} files  ·  {} of {}", &[&meta.files.len(), &meta.files.len(), &fmt_size(meta.total_size), &fmt_size(meta.total_size)])) }
             }
-            div class="tbl" style="--tcols:26px 1fr 90px;max-height:230px" hx-post="/dlg/torrent/summary" hx-trigger="change" hx-include="#tor-files input" hx-target="#tor-sum" hx-swap="innerHTML" {
+            div class="tbl tor-file-list" style="--tcols:30px minmax(140px,1fr) 92px;max-height:clamp(150px,30vh,270px)" hx-post="/dlg/torrent/summary" hx-trigger="change" hx-include="#tor-files input[name=file]" hx-target="#tor-sum" hx-swap="innerHTML" {
                 @for f in &meta.files {
                     label class="tr pick" {
                         input type="checkbox" name="file" value=(f.index) checked;
@@ -191,9 +183,10 @@ fn files_markup(meta: &TorrentMeta) -> Markup {
 fn info_panel(app: &App, oob: bool) -> Markup {
     let h = hub(app);
     let (resolving, error, pending) = (h.torrent.resolving, h.torrent.error.clone(), h.torrent.pending.clone());
+    let state = if resolving { "loading" } else if pending.is_some() { "ready" } else if error.is_some() { "error" } else { "empty" };
     drop(h);
     html! {
-        div id="tor-info" class="addinfo" hx-swap-oob=[oob.then_some("true")]
+        div id="tor-info" data-state=(state) aria-busy=[resolving.then_some("true")] class={"addinfo tor-info" @if pending.is_some() { " ready" } @if error.is_some() { " failed" }} hx-swap-oob=[oob.then_some("true")]
             hx-post=[resolving.then_some("/dlg/torrent/info")] hx-trigger=[resolving.then_some("every 500ms")] hx-swap="none" {
             @if resolving { div class="ai-top" { span class="spin" {} span { (t("Fetching the torrent info…")) } } }
             @else if let Some(e) = error { div class="err-t sel-text" { (e) } }
@@ -211,20 +204,24 @@ fn info_panel(app: &App, oob: bool) -> Markup {
 
 async fn add_dialog(State(app): State<Shared>) -> Response {
     let s = app.mgr.settings();
+    hub(&app).torrent.source_revision = 0;
     let preset = hub(&app).torrent.preset.take();
-    let (mode, magnet, tpath) = match &preset {
-        Some(TorrentSource::Magnet(m)) => ("1", m.clone(), String::new()),
-        Some(TorrentSource::Torrent(p)) => ("0", String::new(), p.display().to_string()),
+    let (mode, magnet, tpath, initial_source) = match &preset {
+        Some(TorrentSource::Magnet(m)) => ("1", m.clone(), String::new(), preset.clone()),
+        Some(TorrentSource::Torrent(p)) => ("0", String::new(), p.display().to_string(), preset.clone()),
         None => {
-            // a magnet link waiting in the clipboard? start with it
-            let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
-            let clip = clip.trim().to_string();
-            if clip.starts_with("magnet:") { ("1", clip, String::new()) } else { ("0", String::new(), String::new()) }
+            let clipboard = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
+            let clipboard = clipboard.trim().to_string();
+            if clipboard.starts_with("magnet:") {
+                ("1", clipboard.clone(), String::new(), Some(TorrentSource::Magnet(clipboard)))
+            } else {
+                ("0", String::new(), String::new(), None)
+            }
         }
     };
     drop_pending(&app);
-    if let Some(src) = preset {
-        start_resolve(&app, src, s.download_dir.clone());
+    if let Some(source) = initial_source {
+        start_resolve(&app, source);
     }
     let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
     let panel = info_panel(&app, false);
@@ -234,15 +231,19 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
         "wide",
         Some("/dlg/torrent/cancel"),
         html! {
-            form id="tor-form" hx-post="/dlg/torrent/ok" hx-swap="none" {
-                div class="dlg-body modes" {
-                    div class="row-flex" {
-                        label class="chk" { input type="radio" name="mode" value="0" checked[mode == "0"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Torrent file")) } }
-                        label class="chk" { input type="radio" name="mode" value="1" checked[mode == "1"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Magnet link")) } }
+                    form id="tor-form" hx-post="/dlg/torrent/ok" hx-swap="none" {
+                input type="hidden" id="tor-source-rev" name="source_rev" value="0";
+                div class="dlg-body modes tor-body" {
+                    section class="grp tor-source" {
+                        legend { (t("Torrent file")) }
+                        div class="tor-source-tabs" {
+                            label class="chk tor-choice" { input type="radio" name="mode" value="0" checked[mode == "0"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Torrent file")) } }
+                            label class="chk tor-choice" { input type="radio" name="mode" value="1" checked[mode == "1"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Magnet link")) } }
+                        }
                     }
                     div data-mode="0" class="col" {
                         div class="pathbox" id="p-torrent_path" {
-                            input class="in" type="text" name="torrent_path" value=(tpath) placeholder=(t("Choose a torrent file")) autocomplete="off" spellcheck="false"
+                            input class="in" type="text" name="torrent_path" value=(tpath) placeholder=(t("Choose a torrent file")) title=(tpath) autocomplete="off" spellcheck="false"
                                 hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML";
                             button type="button" class="btn" hx-post="/pick/torrent" hx-include="#p-torrent_path input" hx-target="#p-torrent_path input" hx-swap="outerHTML" hx-vals=r#"{"name":"torrent_path"}"# { (icon("folder")) (t("Browse…")) }
                         }
@@ -250,23 +251,32 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
                     div data-mode="1" class="col" {
                         div class="pathbox" {
                             input class="in" id="tor-magnet" type="text" name="magnet" value=(magnet) placeholder="magnet:?xt=urn:btih:…" autocomplete="off" spellcheck="false"
-                                hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML";
+                                hx-post="/dlg/torrent/resolve" hx-trigger="input changed delay:450ms, change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML";
                             button type="button" class="btn" hx-post="/dlg/torrent/paste" hx-target="#tor-magnet" hx-swap="outerHTML" { (icon("copy")) (t("Paste")) }
                         }
                     }
                     (panel)
-                    div id="tor-list" {}
-                    (field(&t("Save To"), path("folder", &s.download_dir.display().to_string(), "folder")))
-                    div class="row-flex" {
-                        (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
-                        (field(&t("Description"), html! { input class="in" type="text" name="description" placeholder=(t("optional note")) autocomplete="off"; }))
+                    div id="tor-list" class="tor-files" {}
+                    section class="grp tor-destination" {
+                        legend { (t("Save To")) }
+                        div class="pathbox" id="tor-save-path" {
+                            input class="in" type="text" name="folder" value=(s.download_dir.display().to_string()) title=(s.download_dir.display().to_string()) autocomplete="off" spellcheck="false";
+                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#tor-save-path input" hx-target="#tor-save-path input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) (t("Browse…")) }
+                        }
                     }
-                    div id="tor-msg" {}
+                    section class="grp tor-optional" {
+                        legend { (t("Queue")) }
+                        div class="row-flex" {
+                            (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
+                            (field(&t("Description"), html! { input class="in" type="text" name="description" placeholder=(t("optional note")) autocomplete="off"; }))
+                        }
+                    }
+                    div id="tor-msg" class="tor-msg" {}
                 }
                 (footer(html! {
                     span class="sp" {}
-                    button type="submit" name="act" value="later" class="btn" { (t("Download Later")) }
-                    button type="submit" name="act" value="start" class="btn primary" { (t("Start Download")) }
+                    button type="submit" name="act" value="later" class="btn" disabled { (t("Download Later")) }
+                    button type="submit" name="act" value="start" class="btn primary" disabled { (t("Start Download")) }
                     (btn_close(&t("Cancel")))
                 }))
             }
@@ -283,25 +293,39 @@ async fn paste_magnet() -> Markup {
         }
     }
     html! { input class="in" id="tor-magnet" type="text" name="magnet" value=(value) placeholder="magnet:?xt=urn:btih:…" autocomplete="off" spellcheck="false"
-        hx-post="/dlg/torrent/resolve" hx-trigger="load, change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; }
+        hx-post="/dlg/torrent/resolve" hx-trigger="load, input changed delay:450ms, change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; }
 }
 
 async fn resolve(State(app): State<Shared>, Form(p): Params) -> Response {
-    let folder = PathBuf::from(get(&p, "folder"));
+    let revision = get(&p, "source_rev").parse::<u64>().unwrap_or(0);
+    {
+        let mut h = hub(&app);
+        if revision < h.torrent.source_revision {
+            return done(&app);
+        }
+        h.torrent.source_revision = revision;
+    }
     match source_of(&p) {
-        Some(src) if !folder.as_os_str().is_empty() => start_resolve(&app, src, folder),
-        _ => {
+        Some(source) => start_resolve(&app, source),
+        None => {
+            let mode = get(&p, "mode");
+            let supplied = if mode == "1" { !get(&p, "magnet").is_empty() } else { !get(&p, "torrent_path").is_empty() };
             drop_pending(&app);
+            if supplied {
+                let message = if mode == "1" {
+                    t("Enter a valid magnet link or info hash.")
+                } else {
+                    t("Choose a valid .torrent file.")
+                };
+                hub(&app).torrent.error = Some(message);
+            }
         }
     }
-    let mut r = html! { (info_panel(&app, false)) div id="tor-list" hx-swap-oob="true" {} }.into_response();
-    r.headers_mut().insert("hx-reswap", "none".parse().unwrap());
     // the panel is an out-of-band swap, so the visible one is replaced by id
     let body = html! { (info_panel(&app, true)) div id="tor-list" hx-swap-oob="true" {} };
-    let mut r2 = body.into_response();
-    r2.headers_mut().insert("hx-reswap", "none".parse().unwrap());
-    let _ = r;
-    r2
+    let mut r = body.into_response();
+    r.headers_mut().insert("hx-reswap", "none".parse().unwrap());
+    r
 }
 
 /// Polled while the check runs.
@@ -322,17 +346,15 @@ async fn info_poll(State(app): State<Shared>) -> Response {
     html! { (info_panel(&app, true)) (list) }.into_response()
 }
 
-/// "3 of 5 files · 1.2 GB of 4 GB" for the ticked files.
+/// Return the selected-file count and size while the source is being previewed.
 async fn summary(State(app): State<Shared>, body: Bytes) -> Response {
-    let ticked: Vec<usize> = url::form_urlencoded::parse(&body).filter(|(k, _)| k == "file").filter_map(|(_, v)| v.parse().ok()).collect();
+    let mut ticked: Vec<usize> = url::form_urlencoded::parse(&body).filter(|(k, _)| k == "file").filter_map(|(_, v)| v.parse().ok()).collect();
     let Some(p) = hub(&app).torrent.pending.clone() else { return done(&app) };
+    ticked.sort_unstable();
+    ticked.dedup();
     let selected = p.meta.size_of(&ticked);
     let text = tf("{} of {} files  ·  {} of {}", &[&ticked.len(), &p.meta.files.len(), &fmt_size(selected), &fmt_size(p.meta.total_size)]);
     maud::PreEscaped(html! { (text) }.into_string()).into_response()
-}
-
-async fn all_files() -> Response {
-    axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
 async fn cancel(State(app): State<Shared>) -> Response {
@@ -350,15 +372,24 @@ async fn confirm(State(app): State<Shared>, body: Bytes) -> Response {
     let Some(pend) = hub(&app).torrent.pending.clone() else {
         return msg(t("Choose a torrent file, or paste a magnet link."));
     };
+    if source_of(&p).as_ref() != Some(&pend.source) {
+        drop_pending(&app);
+        return msg(t("Choose a torrent file, or paste a magnet link."));
+    }
     let folder = PathBuf::from(get(&p, "folder"));
     if folder.as_os_str().is_empty() {
         return msg(t("Choose a folder to save the torrent into."));
     }
     let mut files: Vec<usize> = pairs.iter().filter(|(k, _)| k == "file").filter_map(|(_, v)| v.parse().ok()).collect();
+    files.sort_unstable();
+    files.dedup();
     if files.is_empty() {
         return msg(t("Tick at least one file."));
     }
-    // everything ticked = no filter
+    if files.iter().any(|index| *index >= pend.meta.files.len()) {
+        return msg(t("The torrent file selection is invalid."));
+    }
+    // An empty selection means every file to the engine.
     if files.len() == pend.meta.files.len() {
         files = (0..pend.meta.files.len()).collect();
     }
@@ -405,6 +436,12 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
         }
     };
     let rate = |s: f64| if s > 0.0 { format!("{}/s", fmt_size(s as u64)) } else { "—".to_string() };
+    let average = {
+        let history = app.speed_hist.lock().unwrap_or_else(|e| e.into_inner());
+        history.get(&v.id).and_then(|hist| super::progress::average_speed(hist.iter().copied()))
+    }
+    .map(rate)
+    .unwrap_or_else(|| "—".to_string());
     let have = app.mgr.torrent_have(v.id);
     let id = v.id;
     let running = v.status.is_running() || v.status == Status::Queued;
@@ -412,6 +449,7 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
         div class="pg-top" {
             span class="fi big k-torrent" { (icon("torrent")) }
             div class="pg-name" { div class="big-name" title=(v.file_name) { (v.file_name) } div class="muted ell sel-text" title=(v.url) { (v.url) } }
+            button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("copy")) }
             div class="pg-pct" { (format!("{:.0}%", pct * 100.0)) }
         }
         div class={"bar bigbar s" (st)} { i style=(format!("width:{:.2}%", pct * 100.0)) {} }
@@ -419,8 +457,10 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
             dt { (t("Status")) } dd class={"s" (st)} { (status) }
             dt { (t("File size")) } dd { (fmt_size(v.torrent.as_ref().map(|t| t.total_size).unwrap_or(0))) }
             dt { (t("Downloaded")) } dd { (format!("{} ({:.1} %)", fmt_size(v.downloaded), pct * 100.0)) }
+            dt { (t("Saved as")) } dd class="sel-text" title=(v.save_path.display()) { (v.save_path.display()) }
             dt { (t("Uploaded")) } dd { (fmt_size(v.uploaded)) }
             dt { (t("Transfer rate")) } dd { (rate(v.speed)) }
+            dt { (t("Average speed")) } dd { (average) }
             dt { (t("Upload rate")) } dd { (rate(v.up_speed)) }
             dt { (t("Time left")) } dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) }
             dt { (t("Peers")) } dd { (tf("{} connected  ·  {} seen", &[&v.peers, &v.seen])) }
@@ -429,12 +469,12 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
         @if let Some(tor) = &v.torrent {
             @let count = if tor.files.is_empty() { tor.file_list.len() } else { tor.files.len() };
             @let got: u64 = if tor.files.is_empty() { v.downloaded.min(tor.total_size) } else { tor.files.iter().filter_map(|&fi| have.get(fi).copied()).sum::<u64>().min(tor.total_size) };
-            div class="row-flex" {
-                button type="button" class="btn sm" hx-post=(format!("/dlg/torrent/{id}/all")) hx-vals=r#"{"on":1}"# hx-swap="none" { (t("Select all")) }
-                button type="button" class="btn sm" hx-post=(format!("/dlg/torrent/{id}/all")) hx-vals=r#"{"on":0}"# hx-swap="none" { (t("Select none")) }
-                span class="muted" { (tf("{} of {} files  ·  {} of {}", &[&count, &tor.file_list.len(), &fmt_size(got), &fmt_size(tor.total_size)])) }
+            @let total_size: u64 = tor.file_list.iter().map(|file| file.size).sum();
+            div class="row-flex tor-file-actions" {
+                button type="button" class="btn sm" hx-post=(format!("/dlg/torrent/{id}/all")) hx-vals=r#"{"on":1}"# hx-swap="none" { (icon("check")) (t("Select all")) }
+                span class="muted" { (tf("{} of {} files  ·  {} downloaded of {}", &[&count, &tor.file_list.len(), &fmt_size(got), &fmt_size(total_size)])) }
             }
-            div class="tbl tfiles" style="--tcols:26px 1fr 80px 90px;max-height:210px" {
+            div class="tbl tfiles" {
                 @for (i, f) in tor.file_list.iter().enumerate() {
                     @let on = tor.files.is_empty() || tor.files.contains(&i);
                     @let fp = if f.size > 0 { have.get(i).copied().unwrap_or(0) as f64 / f.size as f64 } else { 1.0 };
@@ -455,8 +495,12 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
             }
             button type="button" class="btn" hx-post=(format!("/dlg/torrent/{id}/folder")) hx-swap="none" { (icon("folder")) (t("Open folder")) }
             span class="sp" {}
-            button type="button" class="btn" hx-post=(format!("/w/progress/{id}/close")) hx-swap="none" { (t("Hide")) }
-            button type="button" class="btn" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" { (t("Cancel")) }
+            @if v.status != Status::Completed {
+                // button type="button" class="btn" hx-post=(format!("/dlg/torrent/{id}/hide")) hx-swap="none" title=(t("Hide")) { (icon("hide")) (t("Hide")) }
+                button type="button" class="btn danger" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t("Stop")) { (icon("stop")) (t("Stop")) }
+            } @else {
+                button type="button" class="btn" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t("Close")) { (t("Close")) }
+            }
         }
     }
 }
@@ -465,28 +509,47 @@ async fn float_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId, S
     match op.as_str() {
         "pause" => app.mgr.pause(id),
         "resume" => app.mgr.start(id),
+        "hide" => super::progress::close_window(&app, id),
         "folder" => {
             if let Some(v) = app.mgr.get(id) {
                 reveal_in_folder(&v);
             }
         }
-        // flip that file in the record's selection
+        // Preserve at least one selected file. The manager validates every update too.
         "file" => {
+            let Some(tor) = app.mgr.get(id).and_then(|view| view.torrent) else {
+                app.alert(t("This download is no longer available."));
+                return done(&app);
+            };
             let index = get(&p, "index").parse::<usize>().unwrap_or(usize::MAX);
-            if let Some(tor) = app.mgr.get(id).and_then(|v| v.torrent) {
-                let mut files = if tor.files.is_empty() { (0..tor.file_list.len()).collect() } else { tor.files.clone() };
-                if files.contains(&index) {
-                    files.retain(|&f| f != index);
-                } else if index < tor.file_list.len() {
-                    files.push(index);
+            let mut files = if tor.files.is_empty() { (0..tor.file_list.len()).collect() } else { tor.files.clone() };
+            if index >= tor.file_list.len() {
+                app.alert(t("The torrent file selection is invalid."));
+                return done(&app);
+            }
+            if files.contains(&index) {
+                if files.len() == 1 {
+                    app.alert(t("Tick at least one file."));
+                    return done(&app);
                 }
-                app.mgr.set_torrent_files(id, files);
+                files.retain(|&file| file != index);
+            } else {
+                files.push(index);
+            }
+            if let Err(error) = app.mgr.set_torrent_files(id, files).await {
+                app.alert(error.to_string());
             }
         }
         "all" => {
-            let count = app.mgr.get(id).and_then(|v| v.torrent).map(|t| t.file_list.len()).unwrap_or(0);
-            let files: Vec<usize> = if flag(&p, "on") { (0..count).collect() } else { Vec::new() };
-            app.mgr.set_torrent_files(id, files);
+            if !flag(&p, "on") {
+                app.alert(t("Tick at least one file."));
+                return done(&app);
+            }
+            let count = app.mgr.get(id).and_then(|view| view.torrent).map(|torrent| torrent.file_list.len()).unwrap_or(0);
+            let files: Vec<usize> = (0..count).collect();
+            if let Err(error) = app.mgr.set_torrent_files(id, files).await {
+                app.alert(error.to_string());
+            }
         }
         _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
     }

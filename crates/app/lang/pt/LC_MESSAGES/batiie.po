@@ -46,6 +46,12 @@ msgstr "Remover da fila"
 msgid "Copy address"
 msgstr "Copiar endereço"
 
+msgid "Copy file path"
+msgstr "Copiar caminho do arquivo"
+
+msgid "Already downloading"
+msgstr "Download em andamento"
+
 msgid "Check file (SHA-256)"
 msgstr "Verificar arquivo (SHA-256)"
 
@@ -268,6 +274,9 @@ msgstr "Página de origem"
 msgid "Toolbar"
 msgstr "Barra de ferramentas"
 
+msgid "Tools"
+msgstr "Ferramentas"
+
 msgid "Large buttons"
 msgstr "Botões grandes"
 
@@ -421,6 +430,12 @@ msgstr "Drop to add to Batiie"
 msgid "Download File Info"
 msgstr "Informações do arquivo"
 
+msgid "Advanced options"
+msgstr "Opções avançadas"
+
+msgid "Clear filter"
+msgstr "Limpar filtro"
+
 msgid "URL"
 msgstr "URL"
 
@@ -534,6 +549,9 @@ msgstr "Tamanho do arquivo"
 
 msgid "Downloaded"
 msgstr "Baixado"
+
+msgid "Average speed"
+msgstr "Velocidade média"
 
 msgid "Resume capability"
 msgstr "Pode retomar"
@@ -1355,20 +1373,20 @@ msgid "Support with PayPal"
 msgstr "Apoiar com PayPal"
 
 # Batiie 2.0.0
-msgid "Slow by name. Fast by nature."
-msgstr "Lento no nome. Rápido por natureza."
+msgid "A simpler way to manage downloads."
+msgstr "Uma forma mais simples de gerenciar downloads."
 
-msgid "Nothing to race today.\nPaste a link, click “Add URL”, or send a download from your browser."
-msgstr "Nada para correr hoje.\nCole um link, clique em “Adicionar URL” ou envie um download do seu navegador."
+msgid "No downloads yet.\nPaste a link, choose Add URL, or send a download from your browser."
+msgstr "Ainda não há downloads.\nCole um link, escolha “Adicionar URL” ou envie um download do navegador."
 
-msgid "That download hit a bump: {}. Try again?"
-msgstr "Esse download teve um contratempo: {}. Tentar de novo?"
+msgid "Download failed: {}"
+msgstr "Falha no download: {}"
 
 msgid "Batiie {} is ready."
 msgstr "O Batiie {} está pronto."
 
-msgid "Batiie means “slow” in Arabic (بطيء). Don't judge a snail by its speed: it downloads over up to 32 connections at once."
-msgstr "Batiie significa “lento” em árabe (بطيء). Não julgue um caracol pela velocidade: ele baixa com até 32 conexões ao mesmo tempo."
+msgid "Use the search box to filter downloads by file name or address."
+msgstr "Use a caixa de pesquisa para filtrar downloads por nome de arquivo ou endereço."
 
 msgid "DIOS Downloader is now Batiie — new name, new logo, new colors. Your settings and downloads were carried over."
 msgstr "O DIOS Downloader agora se chama Batiie — novo nome, novo logotipo, novas cores. Suas configurações e downloads foram mantidos."
@@ -1391,8 +1409,8 @@ msgstr "Pressione F1 para ver todos os atalhos de teclado."
 msgid "The main window remembers its size and position."
 msgstr "A janela principal lembra o tamanho e a posição."
 
-msgid "The “Add to browser” extension is now called Batiie Connect."
-msgstr "A extensão “Adicionar ao navegador” agora se chama Batiie Connect."
+msgid "The “Add to browser” extension is now called Batiie Tentacles."
+msgstr "A extensão “Adicionar ao navegador” agora se chama Batiie Tentacles."
 
 msgid "Faster list updates, and almost no idle work with thousands of downloads."
 msgstr "Atualizações da lista mais rápidas e quase nenhum trabalho em repouso com milhares de downloads."

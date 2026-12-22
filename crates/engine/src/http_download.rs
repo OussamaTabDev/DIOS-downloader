@@ -45,6 +45,26 @@ pub struct HttpJob {
     pub limiter: Arc<crate::limiter::SpeedLimiter>,
 }
 
+impl HttpJob {
+    /// A plain, segmented, unlimited HTTP job for `url` into `part_path`.
+    pub fn new(url: impl Into<String>, part_path: PathBuf, total_size: Option<u64>, resumable: bool) -> Self {
+        HttpJob {
+            url: url.into(),
+            headers: RequestHeaders::default(),
+            user_agent: String::new(),
+            total_size,
+            resumable,
+            part_path,
+            connections: 8,
+            min_split: 256 * 1024,
+            retries: 3,
+            progress_base: 0,
+            max_request: None,
+            limiter: Arc::new(crate::limiter::SpeedLimiter::new(0)),
+        }
+    }
+}
+
 /// Request size limit for servers known to throttle big range requests.
 pub fn max_request_for(url: &str) -> Option<u64> {
     let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();

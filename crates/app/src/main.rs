@@ -14,16 +14,15 @@ mod state;
 mod tray;
 mod web;
 
-use batiie_engine::{default_data_dir, Event, Manager, Settings};
+use batiie_engine::{default_data_dir, Manager, Settings};
 use state::{App, Push};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
     // started by Windows at sign-in: stay next to the clock, no window
     let background = std::env::args().any(|a| a == "--background");
-    let data_dir = std::env::var_os("BATIIE_DATA_DIR").or_else(|| std::env::var_os("DIOS_DATA_DIR")).map(std::path::PathBuf::from).unwrap_or_else(default_data_dir);
+    let data_dir = default_data_dir();
     let port = Settings::load(&data_dir.join("settings.json")).browser_port;
 
     // `Batiie magnet:?...` / `Batiie file.torrent` (what the system runs for
@@ -148,6 +147,5 @@ fn main() -> anyhow::Result<()> {
     web::add::cancel_early(&app);
     mgr.shutdown();
     rt.shutdown_timeout(Duration::from_secs(2));
-    let _ = (Path::new(""), Event::QuotaReached);
     Ok(())
 }

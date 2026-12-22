@@ -65,8 +65,10 @@ rm -f "$STAGE/Batiie/extension-firefox/manifest.firefox.json"
 rm -f "$STAGE/Batiie/extension/manifest.firefox.json"
 
 # the signed Firefox add-on ships too when present
-if ls extension-signed/dios-downloader-firefox-*.xpi >/dev/null 2>&1; then
-    cp extension-signed/dios-downloader-firefox-*.xpi "$STAGE/Batiie/"
+EXT_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' extension/manifest.firefox.json | head -1)"
+SIGNED_XPI="extension-signed/batiie-firefox-${EXT_VERSION}.xpi"
+if [ -f "$SIGNED_XPI" ]; then
+    cp "$SIGNED_XPI" "$STAGE/Batiie/batiie-firefox.xpi"
 fi
 
 cat > "$STAGE/Batiie/install.sh" <<'EOF'

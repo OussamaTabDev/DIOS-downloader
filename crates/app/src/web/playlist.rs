@@ -104,11 +104,11 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
         "wide",
         None,
         html! {
-            form id="pl-form" hx-post="/dlg/playlist/download" hx-swap="none" {
+            form id="pl-form" hx-post="/dlg/playlist/download" hx-swap="none" aria-label=(t("Download a playlist")) {
                 div class="dlg-body" {
-                    p style="margin:0" { (t("Paste the address of a playlist:")) }
+                    p id="pl-url-label" style="margin:0" { (t("Paste the address of a playlist:")) }
                     div class="pathbox" {
-                        input class="in" type="text" name="url" value=(url) placeholder=(t("https://…/playlist?list=…")) autocomplete="off" spellcheck="false" data-noselect;
+                        input class="in" type="text" name="url" value=(url) placeholder=(t("https://…/playlist?list=…")) autocomplete="off" spellcheck="false" data-noselect aria-labelledby="pl-url-label";
                         button type="button" class="btn primary" data-enter hx-post="/dlg/playlist/fetch" hx-include="#pl-form" hx-swap="none" { (t("Get videos")) }
                     }
                     (status_markup(h, false))
@@ -140,7 +140,6 @@ async fn fetch(State(app): State<Shared>, Form(p): Params) -> Response {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return msg(t("Paste the playlist address (https://…/playlist?list=…)"));
     }
-    let base = app.mgr.settings().dir_for("Video");
     let answer = {
         let mut m = hub(&app);
         let h = &mut m.playlist;
@@ -150,7 +149,6 @@ async fn fetch(State(app): State<Shared>, Form(p): Params) -> Response {
         h.answer = Arc::new(Mutex::new(None));
         h.answer.clone()
     };
-    let _ = base;
     std::thread::spawn(move || {
         let r = batiie_engine::ytdlp::playlist(&url).map_err(|e| format!("{e:#}"));
         *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);

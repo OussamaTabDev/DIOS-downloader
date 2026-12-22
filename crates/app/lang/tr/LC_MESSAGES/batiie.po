@@ -46,6 +46,12 @@ msgstr "Kuyruktan çıkar"
 msgid "Copy address"
 msgstr "Adresi kopyala"
 
+msgid "Copy file path"
+msgstr "Dosya yolunu kopyala"
+
+msgid "Already downloading"
+msgstr "İndirme zaten sürüyor"
+
 msgid "Check file (SHA-256)"
 msgstr "Dosyayı denetle (SHA-256)"
 
@@ -268,6 +274,9 @@ msgstr "Kaynak web sayfası"
 msgid "Toolbar"
 msgstr "Araç çubuğu"
 
+msgid "Tools"
+msgstr "Araçlar"
+
 msgid "Large buttons"
 msgstr "Büyük düğmeler"
 
@@ -421,6 +430,12 @@ msgstr "Drop to add to Batiie"
 msgid "Download File Info"
 msgstr "Dosya bilgileri"
 
+msgid "Advanced options"
+msgstr "Gelişmiş seçenekler"
+
+msgid "Clear filter"
+msgstr "Filtreyi temizle"
+
 msgid "URL"
 msgstr "URL"
 
@@ -534,6 +549,9 @@ msgstr "Dosya boyutu"
 
 msgid "Downloaded"
 msgstr "İndirilen"
+
+msgid "Average speed"
+msgstr "Ortalama hız"
 
 msgid "Resume capability"
 msgstr "Sürdürülebilirlik"
@@ -1355,20 +1373,20 @@ msgid "Support with PayPal"
 msgstr "PayPal ile destek ol"
 
 # Batiie 2.0.0
-msgid "Slow by name. Fast by nature."
-msgstr "Adı yavaş. Doğası hızlı."
+msgid "A simpler way to manage downloads."
+msgstr "İndirmeleri yönetmenin daha kolay yolu."
 
-msgid "Nothing to race today.\nPaste a link, click “Add URL”, or send a download from your browser."
-msgstr "Bugün yarışacak bir şey yok.\nBir bağlantı yapıştırın, “URL ekle” düğmesine tıklayın veya tarayıcınızdan bir indirme gönderin."
+msgid "No downloads yet.\nPaste a link, choose Add URL, or send a download from your browser."
+msgstr "Henüz indirme yok.\nBir bağlantı yapıştırın, “URL ekle”yi seçin veya tarayıcınızdan indirme gönderin."
 
-msgid "That download hit a bump: {}. Try again?"
-msgstr "Bu indirme bir engele takıldı: {}. Tekrar denensin mi?"
+msgid "Download failed: {}"
+msgstr "İndirme başarısız: {}"
 
 msgid "Batiie {} is ready."
 msgstr "Batiie {} hazır."
 
-msgid "Batiie means “slow” in Arabic (بطيء). Don't judge a snail by its speed: it downloads over up to 32 connections at once."
-msgstr "Batiie Arapçada “yavaş” demektir (بطيء). Bir salyangozu hızına göre yargılamayın: aynı anda 32 bağlantıya kadar indirir."
+msgid "Use the search box to filter downloads by file name or address."
+msgstr "İndirmeleri dosya adına veya adrese göre filtrelemek için arama kutusunu kullanın."
 
 msgid "DIOS Downloader is now Batiie — new name, new logo, new colors. Your settings and downloads were carried over."
 msgstr "DIOS Downloader artık Batiie — yeni ad, yeni logo, yeni renkler. Ayarlarınız ve indirmeleriniz taşındı."
@@ -1391,8 +1409,8 @@ msgstr "Tüm klavye kısayollarını görmek için F1’e basın."
 msgid "The main window remembers its size and position."
 msgstr "Ana pencere boyutunu ve konumunu hatırlar."
 
-msgid "The “Add to browser” extension is now called Batiie Connect."
-msgstr "“Tarayıcıya ekle” uzantısının adı artık Batiie Connect."
+msgid "The “Add to browser” extension is now called Batiie Tentacles."
+msgstr "“Tarayıcıya ekle” uzantısının adı artık Batiie Tentacles."
 
 msgid "Faster list updates, and almost no idle work with thousands of downloads."
 msgstr "Daha hızlı liste güncellemeleri ve binlerce indirmede neredeyse hiç boşta iş yükü."

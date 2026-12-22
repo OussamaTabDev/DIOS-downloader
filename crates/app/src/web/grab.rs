@@ -1,5 +1,5 @@
 //! Site Grabber and "Download all links" (both use the same window).
-use super::actions::{closing, flag, get, modal, Params};
+use super::actions::{flag, get, modal, Params};
 use super::page::kind_for;
 use super::ui::*;
 use super::Shared;
@@ -191,15 +191,15 @@ async fn open_dialog(State(app): State<Shared>, Query(q): Query<HashMap<String, 
         tf("{} file(s) checked", &[&g.all.iter().filter(|i| i.checked).count()])
     ));
     let body = html! {
-        form id="grab-form" hx-post="/dlg/grabber/download" hx-swap="none" {
+        form id="grab-form" hx-post="/dlg/grabber/download" hx-swap="none" aria-label=(if links_mode { t("Download all links") } else { t("Site Grabber") }) {
             div class="dlg-body" {
                 @if !g.links_mode {
                     div class="fld" {
                         span class="fld-l" { (t("Start page")) }
                         div class="pathbox" {
-                            input class="in" type="text" name="start_url" value=(g.start_url) placeholder=(t("https://example.com/gallery/")) autocomplete="off" spellcheck="false" data-noselect;
-                            button type="button" class="btn primary" data-enter hx-post="/dlg/grabber/explore" hx-include="#grab-form" hx-swap="none" { (icon("search")) (t("Start exploring")) }
-                            button type="button" class="btn" hx-post="/dlg/grabber/stop" hx-swap="none" { (icon("stop")) (t("Stop")) }
+                            input class="in" type="text" name="start_url" value=(g.start_url) placeholder=(t("https://example.com/gallery/")) autocomplete="off" spellcheck="false" data-noselect aria-label=(t("Start page"));
+                            button type="button" class="btn primary" data-enter hx-post="/dlg/grabber/explore" hx-include="#grab-form" hx-swap="none" {(icon("search"))}
+                            button type="button" class="btn" hx-post="/dlg/grabber/stop" hx-swap="none" { (icon("stop"))}
                         }
                     }
                     div class="row-flex" {
@@ -426,7 +426,5 @@ async fn close(State(app): State<Shared>) -> Response {
         c.cancel();
     }
     m.grab.exploring = false;
-    drop(m);
-    let _ = closing;
     axum::http::StatusCode::NO_CONTENT.into_response()
 }

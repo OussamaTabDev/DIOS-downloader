@@ -64,8 +64,8 @@ chmod 755 "$ROOT/opt/Batiie/Batiie"
 for ext in extension extension-firefox; do
     [ -d "$STAGE/$ext" ] && cp -r "$STAGE/$ext" "$ROOT/opt/Batiie/$ext"
 done
-ls "$STAGE"/batiie-firefox-*.xpi >/dev/null 2>&1 && \
-    cp "$STAGE"/batiie-firefox-*.xpi "$ROOT/opt/Batiie/" || true
+ls "$STAGE"/batiie-firefox*.xpi >/dev/null 2>&1 && \
+    cp "$STAGE"/batiie-firefox*.xpi "$ROOT/opt/Batiie/" || true
 
 # launcher on PATH, desktop entry, icon
 ln -s ../../opt/Batiie/Batiie "$ROOT/usr/bin/Batiie"

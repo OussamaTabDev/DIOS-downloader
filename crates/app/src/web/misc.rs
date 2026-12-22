@@ -1,6 +1,4 @@
-use super::Shared;
 use crate::state::App;
-use axum::Router;
 use batiie_engine::{DownloadId, TorrentSource};
 #[derive(Default)]
 pub struct MiscState {
@@ -98,7 +96,7 @@ fn tick(app: &App) {
                         crate::sound::play(&s.sound_failed);
                     }
                     if let Some(v) = app.mgr.get(id) {
-                        app.toast(crate::i18n::tf("That download hit a bump: {}. Try again?", &[&v.file_name]));
+                        app.toast(crate::i18n::tf("Download failed: {}", &[&v.file_name]));
                     }
                 }
                 Event::QueueStarted(_) if s.sounds_on => crate::sound::play(&s.sound_queue_start),
@@ -153,6 +151,3 @@ pub fn open_links(app: &App, l: crate::api::LinksRequest) {
     super::grab::open_links(app, l)
 }
 pub use super::info::{properties_dialog, refresh_dialog, refresh_received};
-pub fn routes(r: Router<Shared>) -> Router<Shared> {
-    r
-}

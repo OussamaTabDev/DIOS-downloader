@@ -79,6 +79,7 @@ AR = {
     "Referer": "المُحيل (Referer)",
     "Parent web page": "صفحة الويب الأصلية",
     "Toolbar": "شريط الأدوات",
+    "Tools": "الأدوات",
     "Large buttons": "أزرار كبيرة",
     "Small buttons": "أزرار صغيرة",
     "Columns…": "الأعمدة…",

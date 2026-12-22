@@ -88,22 +88,22 @@ jobs:
           $extVersion = (Get-Content extension/manifest.firefox.json -Raw | ConvertFrom-Json).version
           # Firefox keeps only add-ons signed by Mozilla; a version can be signed
           # once, so this runs for a release only
-          if ($env:IS_RELEASE -eq "true" -and $env:AMO_JWT_ISSUER -and $env:AMO_JWT_SECRET -and -not (Test-Path "extension-signed/dios-downloader-firefox-$extVersion.xpi")) {
+          if ($env:IS_RELEASE -eq "true" -and $env:AMO_JWT_ISSUER -and $env:AMO_JWT_SECRET -and -not (Test-Path "extension-signed/batiie-firefox-$extVersion.xpi")) {
             npx --yes web-ext@8.10.0 sign --channel=unlisted --source-dir "$p/extension-firefox" --artifacts-dir xpi-out --api-key "$env:AMO_JWT_ISSUER" --api-secret "$env:AMO_JWT_SECRET" --approval-timeout 900000
             $xpi = Get-ChildItem xpi-out -Filter *.xpi | Select-Object -First 1
             if ($xpi) {
               Copy-Item $xpi.FullName "$p/batiie-firefox.xpi"
               Copy-Item $xpi.FullName "dist/batiie-firefox.xpi"
-              $fx = "{`n  ""addons"": {`n    ""dios-downloader@dios.com"": {`n      ""updates"": [`n        { ""version"": ""$extVersion"", ""update_link"": ""https://github.com/${{ github.repository }}/releases/download/v$version/batiie-firefox.xpi"" }`n      ]`n    }`n  }`n}`n"
+              $fx = "{`n  ""addons"": {`n    ""batiie@batiie.app"": {`n      ""updates"": [`n        { ""version"": ""$extVersion"", ""update_link"": ""https://github.com/${{ github.repository }}/releases/download/v$version/batiie-firefox.xpi"" }`n      ]`n    }`n  }`n}`n"
               [IO.File]::WriteAllText("$PWD/dist/firefox-updates.json", $fx)
             } else { Write-Host "::warning::the Firefox add-on was not signed" }
           } elseif ($env:IS_RELEASE -eq "true") { Write-Host "::warning::AMO_JWT_ISSUER / AMO_JWT_SECRET are not set: the Firefox add-on is not signed" }
           # an add-on of this version already signed (by hand on addons.mozilla.org)
-          $signed = "extension-signed/dios-downloader-firefox-$extVersion.xpi"
+          $signed = "extension-signed/batiie-firefox-$extVersion.xpi"
           if (-not (Test-Path "$p/batiie-firefox.xpi") -and (Test-Path $signed)) {
             Copy-Item $signed "$p/batiie-firefox.xpi"
             Copy-Item $signed "dist/batiie-firefox.xpi"
-            $fx = "{`n  ""addons"": {`n    ""dios-downloader@dios.com"": {`n      ""updates"": [`n        { ""version"": ""$extVersion"", ""update_link"": ""https://github.com/${{ github.repository }}/releases/download/v$version/batiie-firefox.xpi"" }`n      ]`n    }`n  }`n}`n"
+            $fx = "{`n  ""addons"": {`n    ""batiie@batiie.app"": {`n      ""updates"": [`n        { ""version"": ""$extVersion"", ""update_link"": ""https://github.com/${{ github.repository }}/releases/download/v$version/batiie-firefox.xpi"" }`n      ]`n    }`n  }`n}`n"
             [IO.File]::WriteAllText("$PWD/dist/firefox-updates.json", $fx)
           }
           $rel = Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest" -Headers @{ "User-Agent" = "Batiie-ci"; "Authorization" = "Bearer ${{ github.token }}" }
@@ -196,8 +196,8 @@ jobs:
   # The two builds above run on every push. This job publishes only when the
   # commit message says [release]: one GitHub release v<version> that carries
   # the Windows setup + version.json (+ the signed Firefox add-on), all four
-  # Linux packages, and SHA256SUMS. Older releases (and their tags) are
-  # removed, so "latest" always means this version.
+  # Linux packages, and SHA256SUMS. Older releases and their tags are kept;
+  # the new release is marked as "latest".
   publish:
     name: Publish GitHub Release
     if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
@@ -219,7 +219,7 @@ jobs:
           cd dist
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
-      - name: Create the release and remove older ones
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -242,11 +242,3 @@ jobs:
             --repo "${{ github.repository }}" --target "${{ github.sha }}" \
             --title "Batiie $VERSION" \
             --notes-file release-notes.md --latest
-          # only the newest release stays: older ones (and their tags) go
-          tags="$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName -q '.[].tagName')"
-          for t in $tags; do
-            if [ -n "$t" ] && [ "$t" != "v$VERSION" ]; then
-              echo "Removing old release $t"
-              gh release delete "$t" --repo "${{ github.repository }}" --yes --cleanup-tag
-            fi
-          done

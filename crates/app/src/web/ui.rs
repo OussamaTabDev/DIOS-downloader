@@ -97,7 +97,7 @@ pub fn icon(name: &str) -> Markup {
 /// person closes it with the cross or Escape.
 pub fn dialog(id: &str, title: &str, class: &str, onclose: Option<&str>, body: Markup) -> Markup {
     html! {
-        dialog id=(id) class={"dlg " (class)} data-modal data-onclose=[onclose] data-title=(title) aria-labelledby={(id) "-t"} {
+        dialog id=(id) class={"dlg " (class)} data-modal data-onclose=[onclose] data-title=(title) role="dialog" aria-modal="true" aria-labelledby={(id) "-t"} {
             div class="dlg-head" {
                 span class="dlg-title" id={(id) "-t"} { (title) }
                 button type="button" class="dlg-x" data-close title=(t("Close")) aria-label=(t("Close")) { (icon("close")) }

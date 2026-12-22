@@ -45,11 +45,6 @@ pub fn current() -> &'static str {
     LANGS[CURRENT.load(Ordering::Relaxed) % LANGS.len()].0
 }
 
-#[allow(dead_code)]
-pub fn is_arabic() -> bool {
-    current() == "ar"
-}
-
 fn table(code: &str) -> Option<&'static HashMap<String, String>> {
     static FR: OnceLock<HashMap<String, String>> = OnceLock::new();
     static ES: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -192,6 +187,9 @@ fn lookup(en: &str) -> Option<&'static str> {
 }
 
 const AR: &[(&str, &str)] = &[
+    ("Copy file path", "نسخ مسار الملف"),
+    ("Keep downloading in the background", "متابعة التحميل في الخلفية"),
+    ("Already downloading", "جارٍ التحميل بالفعل"),
     // statuses
     ("Queued", "في الانتظار"),
     ("Connecting…", "جارٍ الاتصال…"),
@@ -269,6 +267,13 @@ const AR: &[(&str, &str)] = &[
     ("Could not read the file: {}", "تعذّرت قراءة الملف: {}"),
     ("Delete downloads", "حذف التحميلات"),
     ("Delete download", "حذف التحميل"),
+    ("Clean Missing", "تنظيف التحميلات المفقودة"),
+    ("Remove completed downloads whose files are missing", "إزالة التحميلات المكتملة التي لم تعد ملفاتها موجودة"),
+    ("No missing downloads found.", "لم يتم العثور على تحميلات مفقودة."),
+    (
+        "Remove these {} finished downloads with missing files from the list?\n\nOnly the list entries are removed. No files are deleted.",
+        "إزالة {} من التحميلات المكتملة التي ملفاتها مفقودة من القائمة؟\n\nستُزال عناصر القائمة فقط. لن تُحذف أي ملفات.",
+    ),
     (
         "Remove these {} downloads from the download list?\n\nOnly the list entries are removed: the downloaded files stay on your computer.\n(Parts of unfinished downloads are cleaned up.)",
         "إزالة هذه التحميلات ({}) من قائمة التحميل؟\n\nستُزال من القائمة فقط، وتبقى الملفات المحمّلة على جهازك كما هي.\n(تُحذف الأجزاء المؤقتة للتحميلات غير المكتملة.)",
@@ -592,6 +597,8 @@ const AR: &[(&str, &str)] = &[
     ("Choose a torrent file, or paste a magnet link.", "اختر ملف تورنت أو الصق رابط مغناطيسي."),
     ("Fetching the torrent info…", "جارٍ جلب معلومات التورنت…"),
     ("Choose a torrent file", "اختر ملف تورنت"),
+    ("Enter a valid magnet link or info hash.", "أدخل رابطاً مغناطيسياً صالحاً أو بصمة التورنت."),
+    ("Choose a valid .torrent file.", "اختر ملف .torrent صالحاً."),
     ("Choose a folder to save the torrent into.", "اختر مجلداً لحفظ التورنت فيه."),
     ("This torrent is already in the download list. Add it again?", "هذا التورنت موجود بالفعل في قائمة التحميل. هل تريد إضافته مرة أخرى؟"),
     ("{}: torrent · {} files", "{}: تورنت · {} ملف"),

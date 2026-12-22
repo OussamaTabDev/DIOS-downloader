@@ -1,7 +1,6 @@
 //! Icon next to the clock (Windows) / in the system tray (Linux): the app keeps
 //! running there when its window is closed, like other download managers.
 
-#[allow(dead_code)]
 pub enum TrayAction {
     Show,
     AddUrl,

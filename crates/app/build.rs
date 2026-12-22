@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=lang");
     println!("cargo:rerun-if-changed=assets");
+    println!("cargo:rerun-if-changed=icon.ico");
 
     // Icon, full version information and a standard manifest for
     // Batiie.exe. Antivirus programs trust a program more when it says

@@ -206,56 +206,69 @@ pub fn row(v: &DownloadView, cols: &[(String, u32)], sel: bool, focus: bool) -> 
     let is_torrent = v.kind == DownloadKind::Torrent;
     let kind = if is_torrent { "torrent" } else { kind_for(&v.file_name) };
     let st = state_of(v.status);
+    let status = status_text(v);
+    let row_label = if status.is_empty() { v.file_name.clone() } else { format!("{} — {}", v.file_name, status) };
     let size = match v.total_size {
         Some(t) => fmt_size(t),
         None if v.downloaded > 0 => fmt_size(v.downloaded),
         None => String::new(),
     };
     let speed = if v.status.is_running() && v.speed > 0.0 { format!("{}/s", fmt_size(v.speed as u64)) } else { String::new() };
+    let progress_label = match v.status {
+        Status::Completed => "100%".to_string(),
+        Status::Downloading | Status::Paused | Status::Assembling if v.total_size.is_some() => format!("{:.0}%", pct * 100.0),
+        _ => "--".to_string(),
+    };
+    let progress_value = if matches!(v.status, Status::Completed) { "100".to_string() } else { format!("{:.0}", pct * 100.0) };
     let id = v.id;
     html! {
-        div class={"row st" (st) @if sel { " sel" } @if focus { " foc" }} id={"r" (id)} data-id=(id) role="row" aria-selected=(sel) {
+        div class={"row st" (st) @if sel { " sel" } @if focus { " foc" }} id={"r" (id)} data-id=(id) role="row" tabindex=(if focus { "0" } else { "-1" }) aria-label=(row_label) aria-selected=(sel) {
             @for (key, _) in cols {
                 @match key.as_str() {
                     "name" => {
-                        div class="c c-name" title=(v.file_name) {
+                        div class="c c-name" title=(v.file_name) role="gridcell" {
                             span class={"fi k-" (kind)} { (icon(if is_torrent { "torrent" } else { file_icon(kind) })) }
                             span class="nm" { (v.file_name) }
                             @if v.seeding() { span class="tag" { (t("Seeding")) } }
                             span class="quick" {
                                 @match v.status {
-                                    Status::Downloading | Status::Connecting | Status::Queued | Status::Assembling => { button type="button" class="rq" data-act="/act/stop" title=(t("Stop download")) { (icon("pause")) } }
-                                    Status::Paused | Status::Failed => { button type="button" class="rq" data-act="/act/resume" title=(t("Download now")) { (icon("play")) } }
-                                    Status::Completed => { button type="button" class="rq" data-act="/act/open" title=(t("Open")) { (icon("open")) } }
+                                    Status::Downloading | Status::Connecting | Status::Queued | Status::Assembling => { button type="button" class="rq" data-act="/act/stop" title=(t("Pause download")) aria-label=(t("Pause download")) { (icon("pause")) } }
+                                    Status::Paused | Status::Failed => { button type="button" class="rq" data-act="/act/resume" title=(t("Download now")) aria-label=(t("Download now")) { (icon("play")) } }
+                                    Status::Completed => { button type="button" class="rq" data-act="/act/open" title=(t("Open")) aria-label=(t("Open")) { (icon("open")) } }
                                 }
-                                button type="button" class="rq" data-act="/act/folder" title=(t("Open folder")) { (icon("folder")) }
+                                button type="button" class="rq" data-act="/act/folder" title=(t("Open folder")) aria-label=(t("Open folder")) { (icon("folder")) }
                             }
                         }
                     }
-                    "q" => { div class="c c-q" { (v.queue.map(|q| q.to_string()).unwrap_or_default()) } }
-                    "size" => { div class="c c-r" { (size) } }
+                    "q" => { div class="c c-q" role="gridcell" { (v.queue.map(|q| q.to_string()).unwrap_or_default()) } }
+                    "size" => { div class="c c-r" role="gridcell" { (size) } }
                     "status" => {
-                        div class={"c c-status s" (st)} {
+                        div class={"c c-status s" (st)} role="gridcell" {
                             @if matches!(v.status, Status::Failed) { span class="dot" {} }
-                            (status_text(v))
+                            @if matches!(v.status, Status::Completed) {
+                                span class="status-pill complete" { (icon("check")) (t("Complete")) }
+                            } @else {
+                                (status)
+                            }
                         }
                     }
                     "progress" => {
-                        div class="c c-prog" {
-                            div class={"bar s" (st)} role="progressbar" aria-valuenow=(format!("{:.0}", pct * 100.0)) {
-                                i style=(format!("width:{:.2}%", pct * 100.0)) {}
+                        div class="c c-prog" role="gridcell" {
+                            div class={"bar s" (st)} role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=(progress_value) aria-valuetext=(progress_label) {
+                                i style=(format!("width:{:.2}%", if matches!(v.status, Status::Completed) { 100.0 } else { pct * 100.0 })) {}
+                                span class="bar-label" { (progress_label) }
                             }
                         }
                     }
-                    "eta" => { div class="c c-r" { (v.eta_secs.map(fmt_duration).unwrap_or_default()) } }
-                    "speed" => { div class="c c-r" { (speed) } }
-                    "last" => { div class="c" { (fmt_time(v.finished_at.or(v.last_try).unwrap_or(v.added_at))) } }
-                    "desc" => { div class="c c-dim" title=(desc_text(v)) { (desc_text(v)) } }
-                    "added" => { div class="c" { (fmt_time(v.added_at)) } }
-                    "saveto" => { div class="c c-dim" { (v.save_path.parent().map(|p| p.display().to_string()).unwrap_or_default()) } }
-                    "referer" => { div class="c c-dim" { (v.referer()) } }
-                    "parent" => { div class="c c-dim" { (v.parent_page.clone().unwrap_or_default()) } }
-                    _ => { div class="c" {} }
+                    "eta" => { div class="c c-r" role="gridcell" { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "--".into())) } }
+                    "speed" => { div class="c c-r c-speed" role="gridcell" { (if speed.is_empty() { "--" } else { speed.as_str() }) } }
+                    "last" => { div class="c" role="gridcell" { (fmt_time(v.finished_at.or(v.last_try).unwrap_or(v.added_at))) } }
+                    "desc" => { div class="c c-dim" title=(desc_text(v)) role="gridcell" { (desc_text(v)) } }
+                    "added" => { div class="c" role="gridcell" { (fmt_time(v.added_at)) } }
+                    "saveto" => { div class="c c-dim" role="gridcell" { (v.save_path.parent().map(|p| p.display().to_string()).unwrap_or_default()) } }
+                    "referer" => { div class="c c-dim" role="gridcell" { (v.referer()) } }
+                    "parent" => { div class="c c-dim" role="gridcell" { (v.parent_page.clone().unwrap_or_default()) } }
+                    _ => { div class="c" role="gridcell" {} }
                 }
             }
         }
@@ -270,7 +283,7 @@ fn col_title(key: &str) -> String {
         "status" => "Status",
         "progress" => "Progress",
         "eta" => "Time left",
-        "speed" => "Transfer rate",
+        "speed" => "Speed / Rate",
         "last" => "Last try date",
         "desc" => "Description",
         "added" => "Date added",
@@ -307,10 +320,15 @@ pub fn head(s: &Settings) -> Markup {
 
 /// The toolbar's buttons (the filter box is not in here, so typing is never interrupted).
 pub fn toolbar(snap: &Snap) -> Markup {
-    let chosen: Vec<&DownloadView> = snap.all.iter().filter(|v| snap.sel.contains(&v.id)).collect();
-    let can_resume = chosen.iter().any(|v| matches!(v.status, Status::Paused | Status::Failed));
-    let can_stop = chosen.iter().any(|v| v.status == Status::Queued || v.status.is_running());
-    let any_sel = !chosen.is_empty();
+    let (selected_count, can_resume, can_pause) = snap.all.iter().filter(|v| snap.sel.contains(&v.id)).fold(
+        (0usize, false, false),
+        |(count, resume, pause), v| (
+            count + 1,
+            resume || matches!(v.status, Status::Paused | Status::Failed),
+            pause || v.status == Status::Queued || v.status.is_running(),
+        ),
+    );
+    let any_sel = selected_count > 0;
     let q = snap
         .ui_view
         .strip_prefix("queue:")
@@ -318,16 +336,15 @@ pub fn toolbar(snap: &Snap) -> Markup {
         .filter(|q| snap.s.queue(*q).is_some())
         .unwrap_or(MAIN_QUEUE);
     let q_running = snap.all.iter().any(|v| v.queue == Some(q) && v.status.is_running());
-    let any_done = snap.all.iter().any(|v| v.status == Status::Completed);
     let tb = |ico: &str, label: String, url: &str, on: bool, tip: &str, key: &str| {
         html! {
             @if url.starts_with("/dlg/") {
-                button type="button" class={"tb" @if !on { " off" }} disabled[!on] title=(tip)
+                button type="button" class={"tb" @if !on { " off" }} disabled[!on] title=(tip) aria-label=(label)
                     hx-get=(url) hx-target="#modal-host" hx-swap="beforeend" data-k=(key) {
                     (icon(ico)) span class="tl" { (label) }
                 }
             } @else {
-                button type="button" class={"tb" @if !on { " off" }} disabled[!on] title=(tip)
+                button type="button" class={"tb" @if !on { " off" }} disabled[!on] title=(tip) aria-label=(label)
                     hx-post=(url) hx-swap="none" data-k=(key) {
                     (icon(ico)) span class="tl" { (label) }
                 }
@@ -335,27 +352,31 @@ pub fn toolbar(snap: &Snap) -> Markup {
         }
     };
     html! {
-        div id="tb-btns" class={"tbs" @if snap.s.toolbar_small { " small" }} role="toolbar" {
-            (tb("add", t("Add URL"), "/dlg/add", true, &t("Add a new download   Ctrl+N"), "add"))
-            (tb("batch", t("Add Batch"), "/dlg/batch", true, &t("Add a list of addresses"), "batch"))
-            (tb("magnet", t("Add Torrent"), "/dlg/torrent", true, &t("Add a torrent file or magnet link"), "tor"))
-            (tb("copy", t("Paste"), "/act/paste", true, &t("Add the address from the clipboard   Ctrl+V"), "paste"))
-            span class="tsep" {}
-            (tb("play", t("Resume"), "/act/resume", can_resume, &t("Download now"), "resume"))
-            (tb("stop", t("Stop"), "/act/stop", can_stop, &t("Stop download"), "stop"))
-            (tb("stopall", t("Stop All"), "/act/stopall", snap.all.iter().any(|v| v.status.is_running() || v.status == Status::Queued), &t("Stop all"), "stopall"))
-            (tb("trash", t("Delete"), "/act/delete", any_sel, &t("Remove   Del"), "delete"))
-            (tb("check", t("Delete Done"), "/act/deletedone", any_done, &t("Delete all completed"), "deldone"))
-            span class="tsep" {}
-            (tb("gear", t("Options"), "/dlg/settings", true, &t("Options…"), "opts"))
-            (tb("clock", t("Scheduler"), "/dlg/scheduler", true, &t("Scheduler…"), "sched"))
-            button type="button" class={"tb" @if snap.s.speed_limit_on { " on" }} hx-post="/act/limiter" hx-swap="none" title=(t("Speed Limiter")) {
-                (icon("speed")) span class="tl" { (if snap.s.speed_limit_on { t("Limiter: On") } else { t("Limiter: Off") }) }
+        div id="tb-btns" class={"tbs" @if snap.s.toolbar_small { " small" }} role="toolbar" aria-label=(t("Toolbar")) {
+            div class="tb-group tb-group-add" role="group" aria-label=(t("Add URL")) {
+                (tb("add", t("Add URL"), "/dlg/add", true, &t("Add a new download   Ctrl+N"), "add"))
+                (tb("copy", t("Paste Link"), "/act/paste", true, &t("Add a download link from the clipboard   Ctrl+V"), "paste"))
             }
-            (tb("queue", if q_running { t("Stop Queue") } else { t("Start Queue") }, &format!("/act/queue/{}", if q_running { "stop" } else { "start" }), true, &t("Start queue"), "queue"))
-            span class="tsep" {}
-            (tb("spider", t("Grabber"), "/dlg/grabber", true, &t("Site grabber"), "grab"))
-            (tb("rss", t("Playlist"), "/dlg/playlist", true, &t("Playlist"), "play"))
+            span class="tsep" aria-hidden="true" {}
+            div class="tb-group tb-group-actions" role="group" aria-label=(t("Downloads")) {
+                (tb("play", t("Resume"), "/act/resume", can_resume, &t("Download now"), "resume"))
+                (tb("pause", t("Pause"), "/act/stop", can_pause, &t("Pause download"), "pause"))
+                (tb("trash", t("Remove"), "/act/delete", any_sel, &t("Remove   Del"), "delete"))
+            }
+            span class="tsep" aria-hidden="true" {}
+            div class="tb-group tb-group-queue" role="group" aria-label=(t("Queues")) {
+                (tb("queue", if q_running { t("Stop Queue") } else { t("Start Queue") }, &format!("/act/queue/{}", if q_running { "stop" } else { "start" }), true, &if q_running { t("Stop Queue") } else { t("Start queue") }, "queue"))
+            }
+            div class="tb-group tb-group-speed" role="group" aria-label=(t("Speed Limiter")) {
+                button type="button" class={"tb speed-pill" @if snap.s.speed_limit_on { " on" }} hx-post="/act/limiter" hx-swap="none" title=(t("Speed Limiter")) aria-label=(t("Speed Limiter")) {
+                    (icon("speed")) span class="tl" { (if snap.s.speed_limit_on { tf("Speed limiter: on ({} KB/s)", &[&snap.s.speed_limit_kb]) } else { t("Speed limiter: off") }) }
+                }
+            }
+            div class="tb-group tb-group-tools" role="group" aria-label=(t("Tools")) {
+                button type="button" class="tb mt tb-tools" data-menu="tools" aria-haspopup="true" aria-expanded="false" aria-controls="menu-drop" title=(t("Tools")) aria-label=(t("Tools")) hx-get="/menu/tools" hx-target="#menu-drop" hx-swap="innerHTML" {
+                    (icon("grid")) span class="tl" { (t("Tools")) }
+                }
+            }
         }
     }
 }
@@ -447,26 +468,21 @@ pub fn sidebar(snap: &Snap) -> Markup {
 
 pub fn status_bar(snap: &Snap) -> Markup {
     let running = snap.all.iter().filter(|v| v.status.is_running()).count();
-    let speed: f64 = snap.all.iter().map(|v| v.speed).sum();
-    let text = if running > 0 {
-        tf("{} downloading  ·  {}/s", &[&running, &fmt_size(speed as u64)])
+    let selected = snap.sel.len();
+    let selected_text = if selected == 1 { t("1 item selected") } else { tf("{} items selected", &[&selected]) };
+    let global_speed = if snap.s.speed_limit_on && snap.s.speed_limit_kb > 0 {
+        tf("Global speed: {} KB/s", &[&snap.s.speed_limit_kb])
     } else {
-        tf("Ready  ·  {} files in the list", &[&snap.all.len()])
+        t("Global speed: Unlimited")
     };
-    let lim = if snap.s.speed_limit_on {
-        tf("Speed limiter: on ({} KB/s)", &[&snap.s.speed_limit_kb])
-    } else {
-        t("Speed limiter: off")
-    };
+    let active = tf("Active downloads: {}", &[&running]);
     html! {
         footer id="status" class="status" role="status" {
-            span class="st-main" { @if running > 0 { span class="pulse" {} } (text) }
             @if running > 0 { span class="spark" { (super::progress::speed_chart(&snap.total_hist, false)) } }
             span class="st-sp" {}
-            span class="st-sel" { @if snap.sel.len() > 1 { (tf("{} selected", &[&snap.sel.len()])) } }
-            button type="button" class={"st-lim" @if snap.s.speed_limit_on { " on" }} hx-post="/act/limiter" hx-swap="none" title=(t("Speed Limiter")) {
-                (icon("speed")) (lim)
-            }
+            @if selected > 0 { span class="st-metric st-sel" { (selected_text) } }
+            span class="st-metric st-global" { (global_speed) }
+            span class="st-metric st-active" { @if running > 0 { span class="pulse" {} } (active) }
         }
     }
 }
@@ -476,11 +492,13 @@ pub fn list_body(snap: &Snap) -> Markup {
     html! {
         @if snap.shown.is_empty() {
             div class="empty" {
-                img class="empty-logo" src="/static/logo.png" alt="";
+                img class="empty-logo logo-light" src="/static/logo.svg" alt="";
+                img class="empty-logo logo-dark" src="/static/logo-dark.svg" alt="";
                 @if !snap.search.is_empty() {
                     p { (tf("Nothing matches “{}”.", &[&snap.search])) }
+                    button type="button" class="btn" data-clear="#q" { (t("Clear filter")) }
                 } @else {
-                    @for line in t("Nothing to race today.\nPaste a link, click “Add URL”, or send a download from your browser.").lines() { p { (line) } }
+                    @for line in t("No downloads yet.\nPaste a link, choose Add URL, or send a download from your browser.").lines() { p { (line) } }
                     div class="empty-acts" {
                         button type="button" class="btn primary" hx-get="/dlg/add" hx-target="#modal-host" hx-swap="beforeend" { (icon("add")) (t("Add URL")) }
                         button type="button" class="btn" hx-post="/act/paste" hx-swap="none" { (icon("copy")) (t("Paste")) }
@@ -533,7 +551,7 @@ pub fn list_el(s: &Settings, inner: &str, oob: bool) -> String {
     let cols = s.column_layout();
     let total: u32 = cols.iter().map(|c| c.1).sum();
     format!(
-        r#"<div id="list" class="list" role="rowgroup" tabindex="0"{} style="--cols:{};min-width:{}px">{}</div>"#,
+        r#"<div id="list" class="list" role="rowgroup"{} style="--cols:{};min-width:{}px">{}</div>"#,
         if oob { r#" hx-swap-oob="morph""# } else { "" },
         grid_cols(&cols),
         total,
@@ -677,7 +695,7 @@ pub fn root_style(s: &Settings) -> String {
 
 /// The snail's little joke is played once: on the very first launch.
 fn first_launch() -> bool {
-    let dir = std::env::var_os("BATIIE_DATA_DIR").or_else(|| std::env::var_os("DIOS_DATA_DIR")).map(std::path::PathBuf::from).unwrap_or_else(batiie_engine::default_data_dir);
+    let dir = batiie_engine::default_data_dir();
     let marker = dir.join(".intro-seen");
     if marker.exists() {
         return false;
@@ -700,7 +718,7 @@ pub fn document(app: &App) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="color-scheme" content="light dark";
                 title { "Batiie" }
-                link rel="icon" href="/static/icon.png";
+                link rel="icon" type="image/svg+xml" href=(if s.theme == 1 || s.theme == 5 { "/static/logo-dark.svg" } else { "/static/logo.svg" });
                 link rel="stylesheet" href="/static/app.css";
                 meta name="htmx-config" content=r#"{"allowEval":false,"allowScriptTags":false,"defaultSwapStyle":"innerHTML","selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":false,"includeIndicatorStyles":false}"#;
                 script src="/static/htmx.min.js" {}
@@ -713,29 +731,33 @@ pub fn document(app: &App) -> Markup {
                 @if !s.background_image.is_empty() { div class="bgimg" style="background-image:url(/bg)" {} }
                 div id="app" class="app" {
                     div id="menubar" class="menubar" role="menubar" {
-                        button type="button" class="brand" title=(t("About Batiie")) hx-get="/dlg/about" hx-target="#modal-host" hx-swap="beforeend" {
-                            img src="/static/icon.png" alt="";
+                        button type="button" class="brand" title=(t("About Batiie")) aria-label=(t("About Batiie")) hx-get="/dlg/about" hx-target="#modal-host" hx-swap="beforeend" {
+                            img class="logo-light" src="/static/logo.svg" alt="";
+                            img class="logo-dark" src="/static/logo-dark.svg" alt="";
                             span class="wm" { "batiie" }
                         }
                         @for (k, label) in [("tasks", "Tasks"), ("file", "File"), ("dl", "Downloads"), ("view", "View"), ("help", "Help")] {
-                            button type="button" class="mt" role="menuitem" data-menu=(k) aria-haspopup="true" hx-get=(format!("/menu/{k}")) hx-target="#menu-drop" hx-swap="innerHTML" { (t(label)) }
+                            button type="button" class="mt" role="menuitem" data-menu=(k) aria-haspopup="true" aria-expanded="false" hx-get=(format!("/menu/{k}")) hx-target="#menu-drop" hx-swap="innerHTML" { (t(label)) }
                         }
                         span class="mb-sp" {}
-                        div class="searchbox" {
-                            (icon("search"))
-                            input id="q" type="search" name="q" value=(snap.search) placeholder=(t("Filter the list…")) autocomplete="off" spellcheck="false"
-                                hx-post="/search" hx-trigger="input changed delay:120ms, search" hx-swap="none" aria-label=(t("Filter the list…"));
-                        }
-                        @if app.mgr.peek(|s| s.close_to_tray) {
-                            button type="button" class="tb hidebtn" hx-post="/act/hide" hx-swap="none" title=(t("Hide to tray")) { (icon("min")) span class="tl" { (t("Hide")) } }
-                        }
+                        // button type="button" class="category-toggle" id="category-toggle" aria-controls="sidebar" aria-expanded="false" title=(t("Show categories")) {
+                        //     (icon("list")) span { (t("Categories")) }
+                        // }
+                        // div class="searchbox" {
+                        //     (icon("search"))
+                        //     input id="q" type="search" name="q" value=(snap.search) placeholder=(t("Search downloads…")) autocomplete="off" spellcheck="false"
+                        //         hx-post="/search" hx-trigger="input changed delay:120ms, search" hx-swap="none" aria-label=(t("Search downloads…"));
+                        // }
+                        // @if app.mgr.peek(|s| s.close_to_tray) {
+                        //     button type="button" class="tb hidebtn" hx-post="/act/hide" hx-swap="none" title=(t("Hide to tray")) { (icon("min")) span class="tl" { (t("Hide")) } }
+                        // }
                     }
                     div id="toolbar" class="toolbar" { (toolbar(&snap)) }
                     div class="main" {
                         (sidebar(&snap))
                         div class="split" id="split" {}
-                        section class="listwrap" {
-                            div class="lscroll" id="lscroll" {
+                        section class="listwrap" aria-label=(t("Downloads")) {
+                            div class="lscroll" id="lscroll" role="grid" aria-label=(t("Downloads")) aria-multiselectable="true" tabindex="0" {
                                 (head(s))
                                 (PreEscaped(list_el(s, &list_body(&snap).into_string(), false)))
                             }
@@ -746,9 +768,9 @@ pub fn document(app: &App) -> Markup {
                 }
                 @if show_intro {
                     div id="intro" class="intro" aria-hidden="true" {
-                        div class="intro-snail" { span class="intro-trail" {} img src="/static/logo.png" alt=""; }
+                        div class="intro-snail" { span class="intro-trail" {} img class="logo-light" src="/static/logo.svg" alt=""; img class="logo-dark" src="/static/logo-dark.svg" alt=""; }
                         div class="intro-wm" { "batiie" }
-                        div class="intro-tag" { (t("Slow by name. Fast by nature.")) }
+                        div class="intro-tag" { (t("A simpler way to manage downloads.")) }
                     }
                 }
                 div id="menu-drop" class="menu-drop" {}
@@ -792,6 +814,74 @@ mod tests {
         let html = row(&v, &[("name".into(), 200)], false, false).into_string();
         assert!(!html.contains("<img"), "{html}");
         assert!(html.contains("&lt;img"));
+        assert!(html.contains("role=\"row\" tabindex=\"-1\""));
+        assert!(html.contains("role=\"gridcell\""));
+        let focused = row(&v, &[("name".into(), 200)], false, true).into_string();
+        assert!(focused.contains("role=\"row\" tabindex=\"0\""));
+        assert!(list_el(&Settings::default(), "", false).contains("role=\"rowgroup\""));
+    }
+
+    #[test]
+    fn toolbar_actions_follow_selection_status() {
+        fn enabled(markup: &str, key: &str) -> bool {
+            let key = format!("data-k=\"{key}\"");
+            markup.split("<button ").skip(1).filter_map(|button| button.split_once('>'))
+                .find(|(attrs, _)| attrs.contains(&key)).map(|(attrs, _)| !attrs.contains(" disabled")).unwrap()
+        }
+        let mut download = view("paused.zip");
+        download.status = Status::Paused;
+        let id = download.id;
+        let mut snap = Snap {
+            all: vec![download], shown: Vec::new(), s: Settings::default(), ui_view: "all".into(),
+            sel: Vec::new(), focus: None, open: [true; 4], search: String::new(), total_hist: Vec::new(),
+        };
+        let empty = toolbar(&snap).into_string();
+        assert!(!enabled(&empty, "resume") && !enabled(&empty, "pause") && !enabled(&empty, "delete"));
+        assert!(empty.contains("Paste Link") && empty.contains("Speed limiter: off"), "{empty}");
+        assert!(empty.contains("data-k=\"pause\"") && empty.contains("Pause"), "{empty}");
+        snap.sel.push(id);
+        let paused = toolbar(&snap).into_string();
+        assert!(enabled(&paused, "resume") && !enabled(&paused, "pause") && enabled(&paused, "delete"));
+        snap.all[0].status = Status::Downloading;
+        let running = toolbar(&snap).into_string();
+        assert!(!enabled(&running, "resume") && enabled(&running, "pause") && enabled(&running, "delete"));
+        snap.all[0].status = Status::Completed;
+        let completed = toolbar(&snap).into_string();
+        assert!(!enabled(&completed, "resume") && !enabled(&completed, "pause") && enabled(&completed, "delete"));
+    }
+
+    #[test]
+    fn completed_rows_show_progress_and_inactive_placeholders() {
+        let mut done = view("finished.zip");
+        done.status = Status::Completed;
+        done.total_size = Some(4096);
+        done.downloaded = 4096;
+        let cols = ["status", "progress", "eta", "speed"].map(|key| (key.to_string(), 100));
+        let markup = row(&done, &cols, false, false).into_string();
+        assert!(markup.contains("status-pill complete"), "{markup}");
+        assert!(markup.contains("aria-valuenow=\"100\""), "{markup}");
+        assert!(markup.contains("100%"), "{markup}");
+        assert!(markup.matches("--").count() >= 2, "{markup}");
+    }
+
+    #[test]
+    fn status_footer_shows_selection_speed_and_activity() {
+        let mut done = view("finished.zip");
+        done.status = Status::Completed;
+        let id = done.id;
+        let mut snap = Snap {
+            all: vec![done], shown: Vec::new(), s: Settings::default(), ui_view: "all".into(),
+            sel: vec![id], focus: None, open: [true; 4], search: String::new(), total_hist: Vec::new(),
+        };
+        let markup = status_bar(&snap).into_string();
+        assert!(markup.contains("1 item selected"), "{markup}");
+        assert!(markup.contains("Global speed: Unlimited"), "{markup}");
+        assert!(markup.contains("Active downloads: 0"), "{markup}");
+
+        snap.s.speed_limit_on = true;
+        snap.s.speed_limit_kb = 512;
+        let limited = status_bar(&snap).into_string();
+        assert!(limited.contains("Global speed: 512 KB/s"), "{limited}");
     }
 
     #[test]

@@ -33,19 +33,19 @@ fn post(label: &str, url: &str) -> Markup {
     }
 }
 
-fn post_k(label: &str, key: &str, url: &str) -> Markup {
-    html! {
-        button type="button" class="mi" role="menuitem" hx-post=(url) hx-swap="none" {
-            span class="mck" {} span class="ml" { (label) } kbd { (key) }
-        }
-    }
-}
-
 fn dlg(label: &str, url: &str) -> Markup {
     let (l, k) = split_key(label);
     html! {
         button type="button" class="mi" role="menuitem" hx-get=(url) hx-target="#modal-host" hx-swap="beforeend" {
             span class="mck" {} span class="ml" { (l) } @if let Some(k) = k { kbd { (k) } }
+        }
+    }
+}
+
+fn tool(ico: &str, label: &str, url: &str) -> Markup {
+    html! {
+        button type="button" class="mi" role="menuitem" hx-get=(url) hx-target="#modal-host" hx-swap="beforeend" {
+            span class="mck" { (icon(ico)) } span class="ml" { (label) }
         }
     }
 }
@@ -91,7 +91,7 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             (dlg_k(&t("Add URL"), "Ctrl+N", "/dlg/add"))
             (dlg(&t("Add Batch"), "/dlg/batch"))
             (dlg(&t("Add Torrent"), "/dlg/torrent"))
-            (post_k(&t("Paste"), "Ctrl+V", "/act/paste"))
+            // (post_k(&t("Paste"), "Ctrl+V", "/act/paste"))
             (sep())
             (dlg(&t("Site grabber"), "/dlg/grabber"))
             (dlg(&t("Playlist"), "/dlg/playlist"))
@@ -99,7 +99,7 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             (dlg(&t("Export download list…"), "/dlg/export"))
             (dlg(&t("Import download list…"), "/dlg/import"))
             (sep())
-            (post(&t("Hide to tray"), "/act/hide"))
+            // (post(&t("Hide to tray"), "/act/hide"))
             (post(&t("Exit"), "/act/exit"))
         },
         "file" => html! {
@@ -118,12 +118,23 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             (post(&t("Select all   Ctrl+A"), "/act/selectall"))
             (post(&t("Properties"), "/act/properties"))
         },
+        "tools" => html! {
+            (tool("batch", &t("Add Batch"), "/dlg/batch"))
+            (tool("magnet", &t("Add Torrent"), "/dlg/torrent"))
+            (sep())
+            (tool("spider", &t("Site grabber"), "/dlg/grabber"))
+            (tool("rss", &t("Playlist"), "/dlg/playlist"))
+            (sep())
+            (tool("clock", &t("Scheduler…"), "/dlg/scheduler"))
+            (tool("gear", &t("Options…"), "/dlg/settings"))
+        },
         "dl" => {
             let all_done = app.mgr.when_all_done();
             html! {
                 (post(&t("Resume all"), "/act/resumeall"))
                 (post(&t("Stop all"), "/act/stopall"))
-                (post(&t("Delete all completed"), "/act/deletedone"))
+                // (post(&t("Clean Missing"), "/act/cleanmissing"))
+                // (post(&t("Delete all completed"), "/act/deletedone"))
                 (sep())
                 (dlg(&t("Find…   Ctrl+F"), "/dlg/find"))
                 (post(&t("Find next   F3"), "/act/findnext"))
@@ -155,7 +166,7 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
                 ("size", "Size"),
                 ("status", "Status"),
                 ("eta", "Time left"),
-                ("speed", "Transfer rate"),
+                ("speed", "Speed / Rate"),
                 ("date", "Last try date"),
                 ("desc", "Description"),
                 ("saveto", "Save to"),
@@ -164,7 +175,6 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             ];
             let langs = crate::i18n::LANGS;
             let cur_lang = if s.language.is_empty() { "auto" } else { s.language.as_str() };
-            let themes = ["Light", "Dark", "Ocean blue", "Midnight purple", "Forest green", "Black", "Sunset", "Teal night", "Rose"];
             html! {
                 (button_focus(&t("Filter the list…")))
                 (checked(&t("Show categories"), !s.hide_categories, "/act/hidecats"))
@@ -185,7 +195,9 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
                     @for (code, label) in langs.iter() { (checked(label, cur_lang == *code, &format!("/act/lang/{code}"))) }
                 }))
                 (sub(&t("Theme"), html! {
-                    @for (i, th) in themes.iter().enumerate() { (checked(&t(th), s.theme as usize == i, &format!("/act/theme/{i}"))) }
+                    @for (label, value, _, _, _) in super::settings::THEMES {
+                        (checked(&t(label), s.theme == value, &format!("/act/theme/{value}")))
+                    }
                     (sep())
                     (dlg(&t("Appearance…"), "/dlg/settings?tab=appearance"))
                 }))

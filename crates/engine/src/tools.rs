@@ -68,8 +68,10 @@ pub fn tool_dirs() -> Vec<PathBuf> {
         v.push(dir.join("tools"));
         v.push(dir);
     }
-    if let Some(p) = directories::ProjectDirs::from("com", "Batiie", "Batiie") {
-        v.push(p.data_dir().join("tools"));
+    // the data folder (BATIIE_DATA_DIR / the usual location of the app)
+    let data = crate::default_data_dir().join("tools");
+    if !v.contains(&data) {
+        v.push(data);
     }
     v
 }

@@ -301,7 +301,7 @@ fn handle(mut req: Request, config: &impl Fn() -> String, on_event: &impl Fn(Api
                 _ => reply(req, 400, r#"{"error":"invalid request"}"#),
             }
         }
-        (Method::Post, "/resolve") | (Method::Post, "/youtube") => {
+        (Method::Post, "/resolve") => {
             // download choices for any page with a video (yt-dlp, a few
             // seconds), answered from its own thread so nothing else waits
             let mut body = String::new();

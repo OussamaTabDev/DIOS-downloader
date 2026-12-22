@@ -245,11 +245,8 @@ pub struct Settings {
     /// progress window for each download
     pub show_progress_window: bool,
     pub queues: Vec<QueueDef>,
-    /// 0 Light, 1 Dark, 2 Ocean, 3 Midnight, 4 Forest, 5 Black, 6 Sunset,
-    /// 7 Teal night, 8 Rose
+    /// 0 Light, 1 Dark, 5 Black. Removed color themes migrate to these defaults.
     pub theme: u32,
-    /// how solid the main window is, 50..=100 (%)
-    pub opacity: u32,
     /// size of all texts, 80..=150 (%)
     pub font_scale: u32,
     /// font of all windows ("" = Windows' own, Segoe UI)
@@ -384,7 +381,6 @@ impl Default for Settings {
             schedule: Schedule::default(),
             show_progress_window: true,
             theme: 0,
-            opacity: 100,
             font_scale: 100,
             font_family: String::new(),
             background_image: String::new(),
@@ -454,12 +450,21 @@ impl Default for Settings {
     }
 }
 
+pub fn normalize_theme(theme: u32) -> u32 {
+    match theme {
+        0 | 1 | 5 => theme,
+        3 | 7 => 1,
+        _ => 0,
+    }
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Settings {
         let mut s: Settings = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        s.theme = normalize_theme(s.theme);
         if s.version < 2 {
             // v2: full speed by default (32 connections, no limit on downloads)
             s.connections = 32;
@@ -632,6 +637,28 @@ impl Settings {
         self.connections.clamp(1, 32)
     }
 
+    /// `connection_type` sets the starting point for new downloads and the retry
+    /// count before the user changes anything else: 0 low (modem/mobile), 1 medium
+    /// (DSL), 2 high speed (fiber/cable/LAN). Servers never get more than 32
+    /// connections; "high" keeps whatever the user chose.
+    pub fn transport(&self) -> (u32, u32) {
+        match self.connection_type {
+            0 => (self.connections.clamp(1, 4), self.retries.min(3)),
+            1 => (self.connections.clamp(1, 16), self.retries.min(6)),
+            _ => (self.connections.clamp(1, 32), self.retries),
+        }
+    }
+
+    /// Number of connections for a newly added download at this connection type.
+    pub fn default_connections(&self) -> u32 {
+        self.transport().0
+    }
+
+    /// Number of retries the download engine gets at this connection type.
+    pub fn transport_retries(&self) -> u32 {
+        self.transport().1
+    }
+
     pub fn min_split(&self) -> u64 {
         self.min_split_kb.max(32) * 1024
     }
@@ -733,6 +760,38 @@ mod tests {
         assert!(wildcard_match("r0*", "r01"));
         assert!(host_matches("www.site.com", "site.com"));
         assert!(!host_matches("othersite.com", "site.com"));
+    }
+
+    #[test]
+    fn removed_themes_map_to_the_remaining_choices() {
+        let dir = std::env::temp_dir().join(format!("batiie-theme-migration-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (saved, expected) in [(0, 0), (1, 1), (2, 0), (3, 1), (4, 0), (5, 5), (6, 0), (7, 1), (8, 0), (99, 0), (u32::MAX, 0)] {
+            let json = serde_json::json!({"theme": saved, "language": "fr", "font_scale": 120});
+            std::fs::write(&path, json.to_string()).unwrap();
+            let settings = Settings::load(&path);
+            assert_eq!(settings.theme, expected, "saved theme {saved}");
+            assert_eq!(settings.language, "fr");
+            assert_eq!(settings.font_scale, 120);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn connection_type_sets_starting_connections_and_retries() {
+        let mut s = Settings::default();
+        s.connections = 12;
+        s.retries = 10;
+        s.connection_type = 0;
+        assert_eq!((s.default_connections(), s.transport_retries()), (4, 3));
+        s.connection_type = 1;
+        assert_eq!((s.default_connections(), s.transport_retries()), (12, 6));
+        s.connection_type = 2;
+        assert_eq!((s.default_connections(), s.transport_retries()), (12, 10));
+        // unknown values behave like "high speed" instead of panicking
+        s.connection_type = 99;
+        assert_eq!((s.default_connections(), s.transport_retries()), (12, 10));
     }
 
     #[test]

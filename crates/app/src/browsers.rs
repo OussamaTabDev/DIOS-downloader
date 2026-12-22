@@ -10,7 +10,7 @@
 
 use crate::i18n::t;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Store pages of the published extension. Empty = not published yet:
 /// then the extension is added from its folder (developer mode).
@@ -39,7 +39,6 @@ pub(crate) struct Browser {
 }
 
 /// What the program knows about a browser by name.
-#[allow(dead_code)]
 struct Known {
     name: &'static str,
     /// Lower-case pieces of a program / desktop file / Flatpak name that identify it.
@@ -48,11 +47,14 @@ struct Known {
     extensions_page: &'static str,
     store: &'static str,
     tint: (u8, u8, u8),
-    /// Programs looked for in the folders on PATH (Linux).
+    /// Programs looked for in the folders on PATH (Linux only).
+    #[cfg_attr(windows, allow(dead_code))]
     bins: &'static [&'static str],
-    /// Flatpak application ids (Linux).
+    /// Flatpak application ids (Linux only).
+    #[cfg_attr(windows, allow(dead_code))]
     flatpak: &'static [&'static str],
-    /// Fixed places (Linux).
+    /// Fixed places (Linux only).
+    #[cfg_attr(windows, allow(dead_code))]
     paths: &'static [&'static str],
     /// (environment variable, path below it) (Windows).
     win: &'static [(&'static str, &'static str)],

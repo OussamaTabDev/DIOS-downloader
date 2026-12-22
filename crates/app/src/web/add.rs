@@ -135,8 +135,6 @@ fn open_next(app: &App) {
     let next = hub(app).waiting.pop_front();
     if let Some(o) = next {
         // the window closes and opens again with the next link
-        let app2 = app.bus.clone();
-        let _ = app2;
         start_session(app, o);
         app.open("/dlg/add");
     }
@@ -240,6 +238,7 @@ fn saveas_box(path: &str, oob: bool) -> Markup {
     html! {
         div class="pathbox" id="p-saveas" hx-swap-oob=[oob.then_some("true")] {
             input class="in" type="text" name="saveas" value=(path) autocomplete="off" spellcheck="false";
+            button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy-from="#p-saveas input" { (icon("copy")) }
             button type="button" class="btn" title=(t("Browse…")) hx-post="/pick/save" hx-include="#p-saveas input" hx-target="#p-saveas input" hx-swap="outerHTML" hx-vals=r#"{"name":"saveas"}"# { (icon("folder")) }
         }
     }
@@ -298,20 +297,40 @@ fn info_panel(app: &App, sess: &mut Session, oob: bool) -> Markup {
     } else {
         info = t("Paste a link and press Check");
     }
-    let _ = app;
     let ext = filename::extension(Path::new(&sess.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str()).to_uppercase();
     let kind = super::page::kind_for(&sess.path);
+    let early = sess.early_id.and_then(|id| app.mgr.get(id));
+    let early_running = early.as_ref().is_some_and(|download| download.status.is_running() || download.status == Status::Queued);
+    let polling = probing || early_running;
     html! {
         div id="add-info" class="addinfo" hx-swap-oob=[oob.then_some("true")]
-            hx-post=[probing.then_some("/dlg/add/info")] hx-trigger=[probing.then_some("every 350ms")] hx-include=[probing.then_some("#p-saveas input")] hx-swap=[probing.then_some("none")] {
+            hx-post=[polling.then_some("/dlg/add/info")] hx-trigger=[polling.then_some("every 600ms")] hx-include=[polling.then_some("#p-saveas input")] hx-swap=[polling.then_some("none")] {
             div class="ai-top" {
                 span class={"ai-icon k-" (kind)} { (icon(super::page::file_icon(kind))) @if !ext.is_empty() { b { (ext) } } }
                 div class="ai-txt" {
+                    b class="big-name" title=(sess.path) { (Path::new(&sess.path).file_name().unwrap_or_default().to_string_lossy()) }
                     @if probing { span class="spin" {} " " (t("Checking the address…")) }
                     @else if let Some(e) = &error { span class="err-t sel-text" { (e) } }
                     @else { span class="sel-text" { (info) } }
                 }
                 div class="ai-size" { @for l in size_text.lines() { div { (l) } } }
+            }
+            @if let Some(download) = &early {
+                div class="early-transfer" role="status" {
+                    div class="row-flex" {
+                        b { (t("Already downloading")) }
+                        span class="sp" {}
+                        span class="muted" { (t(download.status.label())) }
+                    }
+                    div class="row-flex muted" {
+                        span { (format!("{} / {}", fmt_size(download.downloaded), download.total_size.map(fmt_size).unwrap_or_else(|| t("Unknown size")))) }
+                        span class="sp" {}
+                        span { @if download.speed > 0.0 { (format!("{}/s", fmt_size(download.speed as u64))) } @else { "—" } }
+                    }
+                    div class="bar sm" role="progressbar" aria-label=(t("Downloaded")) aria-valuemin="0" aria-valuemax="100" aria-valuenow=[download.total_size.map(|_| format!("{:.1}", download.progress() * 100.0))] {
+                        i class=[download.total_size.is_none().then_some("indet")] style=[download.total_size.map(|_| format!("width:{:.2}%", download.progress() * 100.0))] {}
+                    }
+                }
             }
             @if !sess.warning.is_empty() { (msg_err(&sess.warning)) }
             @if sess.can_browser && error.is_some() {
@@ -328,18 +347,19 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
     }
     let s = app.mgr.settings();
     let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
-    let (body, ) = {
+    let body = {
         let mut h = hub(&app);
         let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
         let panel = info_panel(&app, sess, false);
         let sess = &*sess;
-        (html! {
-            form hx-post="/dlg/add/ok" hx-swap="none" autocomplete="off" {
+        html! {
+            form hx-post="/dlg/add/ok" hx-swap="none" autocomplete="off" aria-label=(t("Add a download")) {
                 div class="dlg-body" {
-                    div class="fld urlrow" {
-                        span class="fld-l" { (t("URL")) }
+                    div class="fld urlrow" role="group" aria-labelledby="add-url-label" {
+                        span class="fld-l" id="add-url-label" { (t("URL")) }
                         div class="pathbox" {
                             input class="in" id="add-url" type="text" name="url" value=(sess.open.url) placeholder=(t("https://example.com/file")) autocomplete="off" spellcheck="false" data-noselect;
+                            button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy-from="#add-url" { (icon("copy")) }
                             button type="button" class="btn" data-enter hx-post="/dlg/add/check" hx-include="#d-add form" hx-target="#add-info" hx-swap="outerHTML" { (icon("refresh")) (t("Check")) }
                         }
                     }
@@ -351,36 +371,30 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                     (field(&t("Save As"), saveas_box(&sess.path, false)))
                     label class="chk" { input type="checkbox" name="remember" value="1"; span class="box" { (icon("check")) } (remember_label(&sess.cat, false)) }
                     (field(&t("Description"), html! { input class="in" type="text" name="description" placeholder=(t("optional note")) autocomplete="off"; }))
-                    div class="addgrid" {
-                        (field(&t("Connections"), number("connections", s.connections(), 1, 64)))
-                    }
-                    div class="grp-lite" {
-                        label class="chk" { input type="checkbox" id="add-uselogin" name="uselogin" value="1" checked[sess.use_login]; span class="box" { (icon("check")) } span class="chk-l" { (t("Use authorization")) } }
-                        div class="addgrid" data-enable="#add-uselogin" {
-                            (field(&t("Login"), text("user", &sess.user)))
-                            (field(&t("Password"), password("password", &sess.password)))
+                    details class="advanced" open[sess.use_login] {
+                        summary { (t("Advanced options")) }
+                        div class="addgrid" {
+                            (field(&t("Connections"), number("connections", s.connections(), 1, 64)))
+                        }
+                        div class="grp-lite" {
+                            label class="chk" { input type="checkbox" id="add-uselogin" name="uselogin" value="1" checked[sess.use_login]; span class="box" { (icon("check")) } span class="chk-l" { (t("Use authorization")) } }
+                            div class="addgrid" data-enable="#add-uselogin" {
+                                (field(&t("Login"), text("user", &sess.user)))
+                                (field(&t("Password"), password("password", &sess.password)))
+                            }
                         }
                     }
                 }
                 (footer(html! {
                     span class="sp" {}
-                    button type="submit" name="act" value="later" class="btn" { (t("Download Later")) }
-                    button type="submit" name="act" value="start" class="btn primary" { (t("Start Download")) }
-                    (btn_close(&t("Cancel")))
+                    button type="submit" name="act" value="later" class="btn" { (icon("clock")) (t("Download Later")) }
+                    button type="submit" name="act" value="start" class="btn primary" { (icon("download")) (t("Start Download")) }
+                    button type="button" class="btn" data-close { (icon("close")) (t("Cancel")) }
                 }))
             }
-        },)
+        }
     };
-    modal(dialog("d-add", &t("Download File Info"), "", Some("/dlg/add/cancel"), body)).tap_keep()
-}
-
-trait Keep {
-    fn tap_keep(self) -> Self;
-}
-impl Keep for Response {
-    fn tap_keep(self) -> Self {
-        self
-    }
+    modal(dialog("d-add", &t("Download File Info"), "", Some("/dlg/add/cancel"), body))
 }
 
 /// Check the address in the box (again).
@@ -411,13 +425,13 @@ async fn check_url(State(app): State<Shared>, Form(p): Params) -> Response {
     }
     if url.is_empty() {
         let mut h = hub(&app);
-        let sess = h.cur.as_mut().unwrap();
+        let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
         return info_panel(&app, sess, false).into_response();
     }
     let auth = (flag(&p, "uselogin") && !get(&p, "user").is_empty()).then(|| (get(&p, "user"), p.get("password").cloned().unwrap_or_default()));
     spawn_probe(&app, &slot, url, headers, auth);
     let mut h = hub(&app);
-    let sess = h.cur.as_mut().unwrap();
+    let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
     info_panel(&app, sess, false).into_response()
 }
 
@@ -521,15 +535,7 @@ async fn ok(State(app): State<Shared>, Form(p): Params) -> Response {
         }
     };
     // the window is done
-    let (early, origin) = {
-        let mut h = hub(&app);
-        let sess = h.cur.take();
-        match sess {
-            Some(mut s) => (s.early_id.take(), s.open.url.clone()),
-            None => (None, String::new()),
-        }
-    };
-    let _ = origin;
+    let early = hub(&app).cur.take().and_then(|mut s| s.early_id.take());
     let resp = closing(&app, "d-add");
     // the next waiting link (later, the window has to close first)
     {

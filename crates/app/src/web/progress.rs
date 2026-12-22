@@ -1,6 +1,6 @@
 //! The windows of one download: its live progress window, the "Download complete" window
 //! and the countdown before the computer shuts down.
-use super::actions::{self, done, flag, get, id_of, modal, Params};
+use super::actions::{self, done, flag, get, modal, Params};
 use super::page::{kind_for, state_of};
 use super::ui::*;
 use super::windows;
@@ -29,6 +29,11 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
 fn label(id: DownloadId) -> String {
     format!("pg-{id}")
 }
+/// Average of the one-second speed samples retained for this download.
+pub fn average_speed(hist: impl Iterator<Item = f32>) -> Option<f64> {
+    let (sum, count) = hist.fold((0.0, 0_u64), |(sum, count), speed| (sum + f64::from(speed), count + 1));
+    (count > 0).then(|| sum / count as f64)
+}
 
 /// Open (or bring to the front) the progress window of a download: a window of its own,
 /// next to the main window and not inside it.
@@ -49,7 +54,6 @@ pub fn open(app: &App, id: DownloadId) {
             min_w: 440.0,
             min_h: 460.0,
             on_top: false,
-            at_cursor: false,
         }));
     } else {
         // no native windows: the page opens in the browser, once
@@ -131,10 +135,9 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
     let id = v.id;
     let hist: Vec<f32> = app.speed_hist.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|h| h.iter().copied().collect()).unwrap_or_default();
     let speed = if v.speed > 0.0 { format!("{}/s", fmt_size(v.speed as u64)) } else { "—".into() };
+    let average = average_speed(hist.iter().copied()).map(|speed| format!("{}/s", fmt_size(speed as u64))).unwrap_or_else(|| "—".into());
     let base = v.segments.iter().filter(|s| s.2 != u64::MAX).map(|s| s.2).max().unwrap_or(0);
-    let mut segs = v.segments.clone();
-    segs.sort_by_key(|s| s.0);
-    let active = segs.iter().filter(|s| s.3 && s.1 < s.2).count();
+    let known_size = v.total_size.is_some() || v.parts_total > 0 || v.status == Status::Completed;
     let running = v.status.is_running() || v.status == Status::Queued;
     let done_txt = match v.total_size {
         Some(total) => format!("{} / {}", fmt_size(v.downloaded), fmt_size(total)),
@@ -145,31 +148,97 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
         div class="pw-top" {
             span class={"pw-ico k-" (kind_for(&v.file_name))} { (icon(super::page::file_icon(kind_for(&v.file_name)))) }
             div class="pw-name" { div class="big-name" title=(v.file_name) { (v.file_name) } div class="muted ell sel-text" title=(v.url) { (v.url) } }
-            (ring(pct as f64, st))
+            button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("copy")) }
+            @if known_size { (ring(pct as f64, st)) }
         }
-        div class={"bar bigbar s" (st)} { i style=(format!("width:{:.2}%", pct * 100.0)) {} }
-        div class="pw-sub" { span { (done_txt) } span class={"pw-st s" (st)} { (status) } }
-        div class="pw-chart" {
-            div class="pw-chart-h" { span class="muted" { (t("Transfer rate")) } b { (speed) } }
-            (speed_chart(&hist, true))
+        dl class="stats tight download-stats" {
+            dt { (t("Status")) }
+            dd class={"pw-st s" (st)} { (status) }
+
+            dt { (t("File size")) }
+            dd { (v.total_size.map(fmt_size).unwrap_or_else(|| t("Unknown size"))) }
+
+            dt { (t("Downloaded")) }
+            dd { (done_txt) }
+
+            dt { (t("Transfer rate")) }
+            dd { (speed) }
+
+            dt { (t("Average speed")) }
+            dd { (average) }
+
+            dt { (t("Time left")) }
+            dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) }
+
+            dt { (t("Resume capability")) }
+            dd class=(if v.resumable { "ok-t" } else { "warn-t" }) {
+                (t(if v.resumable { "Yes" } else { "No" }))
+            }
+
+            dt { (t("Connections")) }
+            dd { (if v.status.is_running() { v.active_connections } else { 0 }) }
+
+            dt { (t("Saved as")) }
+            dd class="sel-text saved-path"
+                title=(v.save_path.display()) {
+                (v.save_path.display())
+            }
         }
-        div class="cards" {
-            div class="card" { span class="muted" { (t("Time left")) } b { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) } }
-            div class="card" { span class="muted" { (t("File size")) } b { (v.total_size.map(fmt_size).unwrap_or_else(|| t("Unknown"))) } }
-            div class="card" { span class="muted" { (t("Resume capability")) } b class=(if v.resumable { "ok-t" } else { "warn-t" }) { (t(if v.resumable { "Yes" } else { "No" })) } }
-            @if base > 0 { div class="card" { span class="muted" { (t("Connections")) } b { (format!("{active} / {}", segs.len())) } } }
+        div class={"bar bigbar s" (st)} role="progressbar" aria-label=(t("Downloaded")) aria-valuemin="0" aria-valuemax="100" aria-valuenow=[known_size.then(|| format!("{:.1}", pct * 100.0))] aria-valuetext=[(!known_size).then(|| t("Unknown size"))] {
+            i class=[(!known_size && running).then_some("indet")] style=[known_size.then(|| format!("width:{:.2}%", pct * 100.0))] {}
+        }
+        div class="fld download-path" {
+            span class="fld-l" { (t("Save As")) }
+            div class="pathbox" {
+                input class="in" type="text" readonly value=(v.save_path.display()) aria-label=(t("Save As"));
+                button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(v.save_path.display().to_string()) { (icon("copy")) }
+            }
         }
         @if let Some(e) = &v.error { @if v.status == Status::Failed { (msg_err(e)) } }
-        @if base > 0 && !segs.is_empty() {
-            div class="muted" style="font-size:.9em" { (t("Start positions and download progress by connections")) }
-            div class="segs" {
-                @for (start, pos, end, act) in &segs {
-                    i class={@if *act && v.status.is_running() && pos < end { "live" }}
-                      style=(format!("inset-inline-start:{:.3}%;width:{:.3}%", *start as f64 / base as f64 * 100.0, (pos.saturating_sub(*start)) as f64 / base as f64 * 100.0)) {}
+        @if base > 0 {
+            div class="muted" { (t("Start positions and download progress by connections")) }
+            div class="segs" aria-label=(t("Connections")) {
+                @for (start, pos, end, act) in &v.segments {
+                    @if *end != u64::MAX {
+                        i class={@if *act && v.status.is_running() && pos < end { "live" }}
+                          style=(format!("inset-inline-start:{:.3}%;width:{:.3}%", *start as f64 / base as f64 * 100.0, pos.min(end).saturating_sub(*start) as f64 / base as f64 * 100.0)) {}
+                    }
                 }
             }
         }
-        div class="pg-btns" {
+        details id="pw-details" class="advanced download-details" open {
+            summary { (t("Show details >>")) }
+            div class="pw-chart" {
+                div class="pw-chart-h" { span class="muted" { (t("Transfer rate")) } b { (speed) } }
+                (speed_chart(&hist, true))
+            }
+            @if !v.segments.is_empty() {
+                table class="connection-table" {
+                    caption { (t("Connections")) }
+                    thead { tr { th scope="col" { (t("N.")) } th scope="col" { (t("Downloaded")) } th scope="col" { (t("Info")) } } }
+                    tbody {
+                        @for (index, (start, pos, end, active)) in v.segments.iter().enumerate() {
+                            @let received = pos.min(end).saturating_sub(*start);
+                            @let complete = *end != u64::MAX && pos >= end;
+                            tr {
+                                td { (index + 1) }
+                                td { (fmt_size(received)) @if *end != u64::MAX { " / " (fmt_size(end.saturating_sub(*start))) } }
+                                td { (t(if *end == u64::MAX { "Unknown" } else if complete { "Complete" } else if *active && v.status.is_running() { "Receiving data…" } else if v.status == Status::Paused { "Paused" } else { "Waiting" })) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Controls stay available on every tab, including the limiter and completion options.
+fn progress_controls(v: &DownloadView, oob: bool) -> Markup {
+    let id = v.id;
+    let running = v.status.is_running() || v.status == Status::Queued;
+    html! {
+        div id="pw-actions" class="pg-btns download-actions" hx-swap-oob=[oob.then_some("outerHTML")] {
             @if running {
                 button type="button" class="btn" hx-post=(format!("/w/progress/{id}/pause")) hx-swap="none" { (icon("pause")) (t("Pause")) }
             } @else if v.status != Status::Completed {
@@ -177,8 +246,8 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
             }
             button type="button" class="btn" hx-post=(format!("/w/progress/{id}/folder")) hx-swap="none" { (icon("folder")) (t("Open folder")) }
             span class="sp" {}
-            button type="button" class="btn" hx-post=(format!("/w/progress/{id}/close")) hx-swap="none" { (t("Hide")) }
-            button type="button" class="btn" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" { (if v.status == Status::Completed { t("Close") } else { t("Cancel") }) }
+            // button type="button" class="btn" hx-post=(format!("/w/progress/{id}/close")) hx-swap="none" title=(t("Hide")) { (icon("min")) (t("Hide")) }
+            button type="button" class=(if v.status == Status::Completed { "btn" } else { "btn danger" }) hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t(if v.status == Status::Completed { "Close" } else { "Stop" })) { (icon(if v.status == Status::Completed { "close" } else { "stop" })) (t(if v.status == Status::Completed { "Close" } else { "Stop" })) }
         }
     }
 }
@@ -198,9 +267,9 @@ async fn page(State(app): State<Shared>, Path(id): Path<DownloadId>) -> Response
                     input type="radio" class="tabr" name="pt" id="pt-2";
                     input type="radio" class="tabr" name="pt" id="pt-3";
                     nav class="fl-tabs" {
-                        label for="pt-1" { (t("Download status")) }
-                        label for="pt-2" { (t("Speed Limiter")) }
-                        label for="pt-3" { (t("Options on completion")) }
+                        label for="pt-1" { (icon("download")) (t("Download status")) }
+                        label for="pt-2" { (icon("speed")) (t("Speed Limiter")) }
+                        label for="pt-3" { (icon("power")) (t("Options on completion")) }
                     }
                     div class="ppanel live" id="pw-live" hx-get=(format!("/w/progress/{id}/live")) hx-trigger="every 600ms" hx-swap="morph:innerHTML" { (live_inner(&app, &v)) }
                     div class="ppanel" {
@@ -225,13 +294,14 @@ async fn page(State(app): State<Shared>, Path(id): Path<DownloadId>) -> Response
             }
         }
     };
+    let content = html! { (content) @if !torrent { (progress_controls(&v, false)) } };
     windows::document(&app, &v.file_name, &label(id), "pwin", content).into_response()
 }
 
 /// The live part again (polled by the page).
 async fn live(State(app): State<Shared>, Path(id): Path<DownloadId>) -> Response {
     let Some(v) = app.mgr.get(id) else { return StatusCode::GONE.into_response() };
-    live_inner(&app, &v).into_response()
+    html! { (live_inner(&app, &v)) @if v.kind != DownloadKind::Torrent { (progress_controls(&v, true)) } }.into_response()
 }
 
 async fn win_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId, String)>, Form(p): Params) -> Response {
@@ -243,8 +313,8 @@ async fn win_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId, Str
                 actions::reveal_in_folder(&v);
             }
         }
-        // "Hide": the window goes, the download goes on
-        "close" => close_window(&app, id),
+        // Hide the window without changing the download state.
+        "hide" | "close" => close_window(&app, id),
         // "Cancel" / the window's own X: stops the download and closes the window
         "cancel" => {
             if app.mgr.get(id).map(|v| v.status != Status::Completed).unwrap_or(false) {
@@ -287,38 +357,67 @@ async fn complete_dialog(State(app): State<Shared>, Path(id): Path<DownloadId>) 
         "",
         None,
         html! {
-            form class="done" hx-swap="none" {
+            form class="done" hx-post=(format!("/dlg/complete/{id}/preference")) hx-trigger="change" hx-swap="none" {
                 div class="dlg-body done-body" {
-                    div class="done-hero" {
-                        span class="done-check" { (icon("check")) }
-                        div class="done-t" { (t("Download complete")) }
+                    div class="row-flex" {
+                        (icon(if exists { "check" } else { "warn" }))
+                        span { (t(if exists { "The file was downloaded successfully" } else { "The file is not there any more" })) }
                     }
                     div class="filecard" {
                         span class={"ai-icon big k-" (kind)} { (icon(super::page::file_icon(kind))) @if !ext.is_empty() { b { (ext) } } }
                         div class="fc-t" {
                             div class="big-name" title=(v.file_name) { (v.file_name) }
-                            div class="muted" { (v.total_size.map(fmt_size).unwrap_or_default()) @if !exists { " · " span class="err-t" { (t("The file is not there any more")) } } }
+                            div class="muted" { (fmt_size(v.total_size.unwrap_or(v.downloaded))) }
                         }
                     }
-                    dl class="stats sel-text tight" {
-                        dt { (t("Saved as")) } dd title=(path) { (path) }
-                        dt { (t("Address")) } dd title=(v.url) { (v.url) }
+                    div class="fld top" {
+                        label class="fld-l" for="done-path" { (t("Saved as")) }
+                        div class="pathbox" {
+                            textarea class="in sel-text" id="done-path" rows="2" readonly { (path) }
+                            button type="button" class="btn icon" data-copy=(path) title=(t("Copy file path")) aria-label=(t("Copy file path")) { (icon("copy")) }
+                        }
                     }
-                    (check("dont", &t("Don't show this again"), false))
+                    div class="fld top" {
+                        label class="fld-l" for="done-url" { (t("Address")) }
+                        textarea class="in sel-text" id="done-url" rows="2" readonly { (v.url) }
+                    }
+                    (check("dont", &t("Don't show this again"), !app.mgr.peek(|s| s.show_complete_dialog)))
                 }
                 (footer(html! {
                     button type="button" class="btn primary" autofocus disabled[!exists] hx-post=(format!("/dlg/complete/{id}/open")) hx-include="closest form" hx-swap="none" { (icon("open")) (t("Open")) }
                     button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/folder")) hx-include="closest form" hx-swap="none" { (icon("folder")) (t("Open folder")) }
-                    button type="button" class="btn" disabled[!exists] hx-post=(format!("/dlg/complete/{id}/openwith")) hx-include="closest form" hx-swap="none" { (t("Open with…")) }
+                    button type="button" class="btn" disabled[!v.save_path.is_file()] hx-post=(format!("/dlg/complete/{id}/openwith")) hx-include="closest form" hx-swap="none" { (icon("app")) (t("Open with…")) }
+                    button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("link")) }
                     span class="sp" {}
-                    button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/close")) hx-include="closest form" hx-swap="none" { (t("Close")) }
+                    button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/close")) hx-include="closest form" hx-swap="none" { (icon("close")) (t("Close")) }
                 }))
             }
         },
     ))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::average_speed;
+
+    #[test]
+    fn average_speed_uses_recent_samples_and_handles_no_history() {
+        assert_eq!(average_speed(std::iter::empty()), None);
+        assert_eq!(average_speed([1024.0, 2048.0].into_iter()), Some(1536.0));
+    }
+}
 async fn complete_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId, String)>, Form(p): Params) -> Response {
+    if op == "preference" {
+        let mut s = app.mgr.settings();
+        s.show_complete_dialog = !flag(&p, "dont");
+        if let Err(error) = app.mgr.set_settings(s) {
+            app.alert(format!("{error:#}"));
+        }
+        return done(&app);
+    }
+    if !matches!(op.as_str(), "open" | "openwith" | "folder" | "close") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if let Some(v) = app.mgr.get(id) {
         match op.as_str() {
             "open" => {
@@ -417,6 +516,5 @@ async fn countdown_op(State(app): State<Shared>, Path(op): Path<String>) -> Resp
             app.misc.lock().unwrap_or_else(|e| e.into_inner()).power = None;
         }
     }
-    let _ = id_of;
     actions::closing(&app, "d-countdown")
 }

@@ -5,10 +5,15 @@
 
   let items = [];
   let panel = { enabled: true, skipSites: [] };
-  const hostMatches = (host, p) => {
-    p = String(p).replace(/^https?:\/\//i, "").split("/")[0].toLowerCase();
+  let downloadConfig = null;
+  const wildcard = (pattern, text) => {
+    const re = new RegExp("^" + String(pattern).toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    return re.test(String(text).toLowerCase());
+  };
+  const hostMatches = (host, pattern) => {
+    const p = String(pattern).replace(/^https?:\/\//i, "").split("/")[0].toLowerCase();
     if (!p) return false;
-    if (p.includes("*")) return new RegExp("^" + p.replace(/[.]/g, "\\.").replace(/\*/g, ".*") + "$").test(host);
+    if (p.includes("*")) return wildcard(p, host);
     return host === p || host.endsWith("." + p);
   };
   const panelAllowed = () =>
@@ -27,6 +32,47 @@
 
   const cleanTitle = () =>
     (document.title || "video").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim().slice(0, 120) || "video";
+
+  function captureLink(anchor, event) {
+    const cfg = downloadConfig;
+    if (!cfg || !cfg.intercept || cfg.minSizeKB > 0) return null;
+    const keys = { alt: event.altKey, ctrl: event.ctrlKey, shift: event.shiftKey };
+    if (cfg.skipKey && cfg.skipKey !== "none" && keys[cfg.skipKey]) return null;
+    const forced = cfg.forceKey && cfg.forceKey !== "none" && keys[cfg.forceKey];
+    if (!forced && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return null;
+
+    let url;
+    try {
+      url = new URL(anchor.href);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!forced) {
+      if ((cfg.skipSites || []).some((site) => hostMatches(url.hostname.toLowerCase(), site))) return null;
+      if ((cfg.skipAddresses || []).some((pattern) => wildcard(pattern, url.href))) return null;
+    }
+
+    const downloadName = anchor.getAttribute("download");
+    let pathName;
+    try {
+      pathName = decodeURIComponent(url.pathname.split("/").pop() || "");
+    } catch {
+      pathName = url.pathname.split("/").pop() || "";
+    }
+    const rawName = (downloadName || pathName).split(/[\\/]/).pop() || "";
+    const dot = rawName.lastIndexOf(".");
+    const ext = dot > 0 ? rawName.slice(dot + 1).toLowerCase() : "";
+    const exts = cfg.captureExts || [];
+    if (!forced) {
+      if (!ext || /^(php\\d?|aspx?|jsp|cgi|pl|cfm|do|action|html?)$/.test(ext)) return null;
+      const explicitDownload = anchor.hasAttribute("download");
+      const automaticDownload = /^(7z|apk|appx|arj|bin|bz2|cab|deb|dmg|exe|gz|gzip|img|iso|jar|msi|msix|pkg|rar|rpm|tar|xapk|xz|zip|zst)$/.test(ext);
+      if (!explicitDownload && !automaticDownload) return null;
+      if (exts.length && !exts.some((pattern) => wildcard(pattern, ext))) return null;
+    }
+    return { url: url.href, fileName: rawName || null, alt: !!event.altKey, ctrl: !!event.ctrlKey, shift: !!event.shiftKey };
+  }
 
   function biggestVideo() {
     let best = null;
@@ -125,7 +171,7 @@
 
     .wrap {
       display: inline-block;
-      color: #f1f1f1;
+      color: #e5e7eb;
       font: 13px/1.4 Inter, "Segoe UI", system-ui, sans-serif;
       zoom: var(--z, 1);
       -webkit-font-smoothing: antialiased;
@@ -137,7 +183,7 @@
       align-items: center;
       min-height: 40px;
       color: #fff;
-      background: rgba(28, 28, 30, 0.96);
+      background: rgba(27, 36, 50, 0.96);
       border: 1px solid rgba(255, 255, 255, 0.14);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
@@ -162,14 +208,14 @@
     }
 
     .btn:hover {
-      background: #303033;
+      background: #2b3a4d;
       border-color: rgba(255, 255, 255, 0.25);
       box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
       transform: translateY(-1px);
     }
     .btn:active { transform: scale(0.97); }
     .btn:focus-visible, .item:focus-visible, .x:focus-visible {
-      outline: 2px solid #3ea6ff; outline-offset: 3px;
+      outline: 2px solid #4d93ff; outline-offset: 3px;
     }
     .btn.drag {
       cursor: grabbing;
@@ -210,7 +256,7 @@
     .btn.idle .x-wrap { max-width: 0; opacity: 0; transform: translateX(10px); }
     .x {
       display: inline-flex; align-items: center; justify-content: center;
-      width: 24px; height: 24px; color: #aaa; border-radius: 50%;
+      width: 24px; height: 24px; color: #9aa7b8; border-radius: 50%;
       cursor: pointer; font-size: 15px; flex-shrink: 0;
     }
     .x:hover { color: #fff; background: rgba(255, 255, 255, 0.14); }
@@ -223,8 +269,8 @@
       overflow-x: hidden; overflow-y: auto;
       overscroll-behavior: contain;
       scrollbar-width: thin; scrollbar-color: #555 transparent;
-      color: #f1f1f1;
-      background: #212121;
+      color: #e5e7eb;
+      background: #1b2432;
       border: 1px solid rgba(255, 255, 255, 0.10);
       border-radius: 12px;
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.2);
@@ -253,8 +299,8 @@
       transition: background 120ms ease;
     }
     .item:last-child { border-bottom: 0; }
-    .item:hover { background: #383838; }
-    .item:active { background: #454545; }
+    .item:hover { background: #243449; }
+    .item:active { background: #334155; }
 
     /* Format badge: MP4 / MP3 / WEBM / M4A etc. */
     .fmt {
@@ -268,8 +314,8 @@
       letter-spacing: 0.3px;
       text-transform: uppercase;
       color: #c8e6ff;
-      background: rgba(62, 166, 255, 0.16);
-      border: 1px solid rgba(62, 166, 255, 0.30);
+      background: rgba(77, 147, 255, 0.16);
+      border: 1px solid rgba(77, 147, 255, 0.30);
       border-radius: 4px;
     }
     .item.audio .fmt {
@@ -280,11 +326,11 @@
 
     .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
     .t {
-      color: #f1f1f1; font-size: 13px; font-weight: 650; line-height: 1.4;
+      color: #e5e7eb; font-size: 13px; font-weight: 650; line-height: 1.4;
       overflow-wrap: anywhere;
     }
     .s {
-      color: #aaa; font-size: 11px; line-height: 1.5;
+      color: #9aa7b8; font-size: 11px; line-height: 1.5;
       overflow-wrap: anywhere;
     }
 
@@ -792,7 +838,8 @@
 
   chrome.runtime.sendMessage({ type: "dios-config" }, (res) => {
     if (!chrome.runtime.lastError && res) {
-      panel = res;
+      downloadConfig = res;
+      panel = res.panel || res;
       if (!panelAllowed()) {
         for (const b of bubbles.values()) {
           if (b.idleTimer) clearTimeout(b.idleTimer);
@@ -802,6 +849,23 @@
         bubbles.clear();
       }
     }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
+    const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+    const anchor = target && target.closest("a[href]");
+    if (!anchor || anchor.hasAttribute("onclick")) return;
+    const request = captureLink(anchor, e);
+    if (!request) return;
+
+    e.preventDefault();
+    chrome.runtime.sendMessage(
+      { type: "dios-capture-click", ...request, referrer: location.href },
+      (res) => {
+        if (chrome.runtime.lastError || !res || !res.handled) anchor.click();
+      }
+    );
   });
 
   addEventListener("mousedown", (e) => {

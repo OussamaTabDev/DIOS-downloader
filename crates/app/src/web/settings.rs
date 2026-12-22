@@ -78,17 +78,11 @@ const TABS: [(&str, &str, &str); 10] = [
     ("appearance", "palette", "Appearance"),
 ];
 
-/// Three colors of every theme for the pickers: window, toolbar, accent.
-const SWATCH: [(&str, &str, &str); 9] = [
-    ("#f7f6fa", "#fbf9fe", "#8800ff"),
-    ("#1e1f22", "#2e2b3a", "#a64dff"),
-    ("#e8f1fb", "#2f80ed", "#1565c0"),
-    ("#15131d", "#2b2545", "#a64dff"),
-    ("#eef5ef", "#2f9e5b", "#1f8a4c"),
-    ("#000000", "#141414", "#a64dff"),
-    ("#fbf1ea", "#f07b3f", "#d4513a"),
-    ("#0f1c1e", "#1b3a3d", "#2ec4b6"),
-    ("#fbf0f4", "#e05a8a", "#c23d6e"),
+/// Remaining theme choices: label, persisted value, window, toolbar, accent.
+pub(super) const THEMES: [(&str, u32, &str, &str, &str); 3] = [
+    ("Light", 0, "#f4f6f8", "#eef2f7", "#2563eb"),
+    ("Dark", 1, "#111827", "#202b3b", "#4d93ff"),
+    ("Black", 5, "#0b0f14", "#1b2430", "#75b4ff"),
 ];
 
 fn servers_list(rows: &[ServerLimit], oob: bool) -> Markup {
@@ -181,7 +175,6 @@ fn form_markup(app: &App, s: &Settings, tab: &str) -> Markup {
     } else {
         t("When the limit is reached the downloads stop, and go on by themselves later.")
     };
-    let theme_names = ["Light", "Dark", "Ocean blue", "Midnight purple", "Forest green", "Black", "Sunset", "Teal night", "Rose"];
     html! {
         form id="st-form" class="tabs-form" hx-post="/dlg/settings/save" hx-swap="none" {
             div class="tabs" {
@@ -336,13 +329,13 @@ fn form_markup(app: &App, s: &Settings, tab: &str) -> Markup {
                     }))
                     // ---- Appearance
                     (panel(html! {
-                        div class="fld top" {
+                        div class="fld top appearance-themes" {
                             span class="fld-l" { (t("Theme")) }
                             div class="themes" {
-                                @for (i, name) in theme_names.iter().enumerate() {
+                                @for (name, value, window, toolbar, accent) in THEMES {
                                     label class="theme" title=(t(name)) {
-                                        input type="radio" name="theme" value=(i) checked[s.theme as usize == i] hx-post="/dlg/settings/preview" hx-include="#st-form [name=theme],#st-form [name=text_size],#st-form [name=font],#st-form [name=bg_image],#st-form [name=bg_strength]" hx-swap="none";
-                                        span class="sw" style=(format!("background:{}", SWATCH[i].0)) { i style=(format!("background:{}", SWATCH[i].1)) {} b style=(format!("background:{}", SWATCH[i].2)) {} }
+                                        input type="radio" name="theme" value=(value) checked[s.theme == value] hx-post="/dlg/settings/preview" hx-include="#st-form [name=theme],#st-form [name=text_size],#st-form [name=font],#st-form [name=bg_image],#st-form [name=bg_strength]" hx-swap="none";
+                                        span class="sw" style=(format!("background:{}", window)) { i style=(format!("background:{}", toolbar)) {} b style=(format!("background:{}", accent)) {} }
                                         span class="tn" { (t(name)) }
                                     }
                                 }
@@ -397,7 +390,7 @@ fn look_oob(s: &Settings) -> String {
 async fn preview(State(app): State<Shared>, body: Bytes) -> Response {
     let b = Body::new(&body);
     let mut s = app.mgr.settings();
-    s.theme = b.n::<u32>("theme", s.theme).clamp(0, 8);
+    s.theme = batiie_engine::config::normalize_theme(b.n::<u32>("theme", s.theme));
     s.font_scale = b.n::<u32>("text_size", s.font_scale).clamp(80, 150);
     let f = b.raw("font");
     s.font_family = if FONTS.contains(&f.as_str()) { f } else { String::new() };
@@ -427,7 +420,7 @@ async fn save(State(app): State<Shared>, body: Bytes) -> Response {
     // General
     let lang = b.s("language");
     s.language = if crate::i18n::LANGS.iter().any(|(c, _)| *c == lang) { lang } else { String::new() };
-    s.theme = b.n::<u32>("theme", s.theme).clamp(0, 8);
+    s.theme = batiie_engine::config::normalize_theme(b.n::<u32>("theme", s.theme));
     s.font_scale = b.n::<u32>("text_size", s.font_scale).clamp(80, 150);
     let f = b.raw("font");
     s.font_family = if FONTS.contains(&f.as_str()) { f } else { String::new() };
@@ -524,7 +517,6 @@ async fn save(State(app): State<Shared>, body: Bytes) -> Response {
 }
 
 async fn server_op(State(app): State<Shared>, Path(op): Path<String>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    let _ = &app;
     let b = Body::new(&body);
     let mut rows = parse_servers(&b);
     match op.as_str() {

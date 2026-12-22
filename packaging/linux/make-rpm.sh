@@ -66,8 +66,8 @@ chmod 755 "$PAYLOAD/opt/Batiie/Batiie"
 for ext in extension extension-firefox; do
     [ -d "$STAGE/$ext" ] && cp -r "$STAGE/$ext" "$PAYLOAD/opt/Batiie/$ext"
 done
-ls "$STAGE"/batiie-firefox-*.xpi >/dev/null 2>&1 && \
-    cp "$STAGE"/batiie-firefox-*.xpi "$PAYLOAD/opt/Batiie/" || true
+ls "$STAGE"/batiie-firefox*.xpi >/dev/null 2>&1 && \
+    cp "$STAGE"/batiie-firefox*.xpi "$PAYLOAD/opt/Batiie/" || true
 ln -s ../../opt/Batiie/Batiie "$PAYLOAD/usr/bin/Batiie"
 if [ -f "$STAGE/batiie.desktop" ]; then
     sed 's|^Exec=.*|Exec=/usr/bin/Batiie %U|' "$STAGE/batiie.desktop" \

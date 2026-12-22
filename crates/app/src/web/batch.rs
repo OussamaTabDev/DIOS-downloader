@@ -112,8 +112,11 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                     }
                     div data-mode="0" class="col" {
                         (hint(&t("Paste the links, one per line. They download one after another in the queue you choose.")))
-                        textarea id="blinks" class="in mono" name="links" rows="9" spellcheck="false" placeholder="https://" { (extract_links(&text).join("\n")) }
-                        div { button type="button" class="btn sm" hx-post="/dlg/batch/paste" hx-include="#blinks" hx-target="#blinks" hx-swap="outerHTML" { (icon("copy")) (t("Paste from clipboard")) } }
+                        textarea id="blinks" class="in mono" name="links" rows="9" spellcheck="false" placeholder="https://" aria-label=(t("Links, one per line")) { (extract_links(&text).join("\n")) }
+                        div class="row-flex batch-paste" {
+                            button type="button" class="btn sm" hx-post="/dlg/batch/paste" hx-include="#blinks" hx-target="#blinks" hx-swap="outerHTML" { (icon("copy")) (t("Paste from clipboard")) }
+                            span class="hint" { (t("Only http:// and https:// links are added.")) }
+                        }
                     }
                     div data-mode="1" class="col" {
                         (hint(&t("Type an address with a * where the number (or letter) goes, for example\nhttps://www.site.com/pictures/img*.jpg")))

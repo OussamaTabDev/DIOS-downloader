@@ -77,7 +77,7 @@ mod window {
     use tao::dpi::{LogicalSize, PhysicalPosition};
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-    use tao::window::{Icon, Window, WindowBuilder, WindowId};
+    use tao::window::{Icon, Window, WindowBuilder};
     use wry::{WebContext, WebView, WebViewBuilder};
 
     type Back = (Receiver<ShellCmd>, Option<tray::Tray>);
@@ -111,7 +111,7 @@ mod window {
     }
 
     fn geometry_file() -> std::path::PathBuf {
-        std::env::var_os("BATIIE_DATA_DIR").or_else(|| std::env::var_os("DIOS_DATA_DIR")).map(std::path::PathBuf::from).unwrap_or_else(batiie_engine::default_data_dir).join("window.json")
+        batiie_engine::default_data_dir().join("window.json")
     }
 
     fn load_geometry() -> Option<Geometry> {
@@ -127,8 +127,9 @@ mod window {
         let mut builder = WindowBuilder::new()
             .with_title("Batiie")
             .with_inner_size(LogicalSize::new(saved.as_ref().map(|g| g.w).unwrap_or(1180.0), saved.as_ref().map(|g| g.h).unwrap_or(740.0)))
-            .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+            .with_min_inner_size(LogicalSize::new(680.0, 440.0))
             .with_window_icon(icon())
+            .with_resizable(true)
             .with_visible(!start_hidden);
         if let Some(g) = &saved {
             // only where a screen still is (a monitor may have been unplugged)
@@ -181,6 +182,8 @@ mod window {
         let mut limiter = false;
         let mut geom = saved.unwrap_or_default();
         let mut dirty: Option<Instant> = None;
+        #[cfg(target_os = "windows")]
+        let mut modal_blocked = false;
         let _keep_main = main_view;
         event_loop.run(move |event, target, flow| {
             *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(120));
@@ -289,6 +292,8 @@ mod window {
                 Event::LoopDestroyed => save_geometry(&window, &geom),
                 _ => {}
             }
+            #[cfg(target_os = "windows")]
+            sync_modal_owner(&window, &slots, &mut modal_blocked);
         });
     }
 
@@ -320,6 +325,7 @@ mod window {
             .with_title("Batiie")
             .with_inner_size(LogicalSize::new(640.0, 600.0))
             .with_window_icon(icon())
+            .with_resizable(true)
             .with_visible(false)
             .build(target)
             .ok()?;
@@ -349,24 +355,46 @@ mod window {
         }
         let w = &slot.window;
         w.set_title(&spec.title);
-        w.set_min_inner_size(Some(LogicalSize::new(spec.min_w, spec.min_h)));
         w.set_always_on_top(spec.on_top);
-        match placement(target, spec) {
-            Some((lw, lh, x, y)) => {
+        let placed = placement(target, spec);
+        match placed {
+            Some((lw, lh, x, y, min_w, min_h)) => {
+                w.set_min_inner_size(Some(LogicalSize::new(min_w, min_h)));
                 w.set_inner_size(LogicalSize::new(lw, lh));
                 w.set_outer_position(PhysicalPosition::new(x, y));
             }
-            None => w.set_inner_size(LogicalSize::new(spec.w, spec.h)),
+            None => {
+                w.set_min_inner_size(Some(LogicalSize::new(spec.min_w, spec.min_h)));
+                w.set_inner_size(LogicalSize::new(spec.w, spec.h));
+            }
         }
         let _ = slot.webview.load_url(&crate::web::windows::url(app, &spec.path));
         w.set_visible(true);
         w.set_minimized(false);
         // some window managers place a window that was shown before by their own rules: the
         // position is asked again once it is on the screen
-        if let Some((_, _, x, y)) = placement(target, spec) {
+        if let Some((_, _, x, y, _, _)) = placed {
             w.set_outer_position(PhysicalPosition::new(x, y));
         }
         w.set_focus();
+    }
+
+    /// Keep the main window disabled while any selected utility dialog is open.
+    #[cfg(target_os = "windows")]
+    fn sync_modal_owner(window: &Window, slots: &[Slot], blocked: &mut bool) {
+        let modal_open = slots
+            .iter()
+            .filter_map(Slot::current)
+            .any(|label| crate::web::windows::is_modal(&label));
+        if modal_open == *blocked {
+            return;
+        }
+        use tao::platform::windows::WindowExtWindows;
+        window.set_enable(!modal_open);
+        if !modal_open {
+            window.set_focus();
+        }
+        *blocked = modal_open;
     }
 
     /// A dialog is done: its window is hidden and kept for the next one.
@@ -382,28 +410,61 @@ mod window {
         crate::web::windows::forget(app, label);
     }
 
-    /// Where a window opens (physical pixels): under the pointer (questions) or in the middle
-    /// of the screen the pointer is on; never bigger than that screen.
-    fn placement(target: &EventLoopWindowTarget<ShellCmd>, spec: &WinSpec) -> Option<(f64, f64, i32, i32)> {
-        let cursor = target.cursor_position().ok();
-        let monitor = cursor.and_then(|c| target.monitor_from_point(c.x, c.y)).or_else(|| target.primary_monitor())?;
+    /// Fit a requested logical size and its minimum into a monitor's usable physical extent.
+    fn fitted_dimension(requested: f64, minimum: f64, physical: f64, scale: f64, ratio: f64, floor: f64) -> (f64, f64) {
+        let max = (physical * ratio / scale).max(1.0);
+        let floor = floor.min(max);
+        let size = requested.min(max).max(floor);
+        (size, minimum.min(size).max(floor).min(max))
+    }
+
+    /// Center a window on the monitor under the pointer, without using the pointer's position.
+    fn placement(target: &EventLoopWindowTarget<ShellCmd>, spec: &WinSpec) -> Option<(f64, f64, i32, i32, f64, f64)> {
+        let monitor = target
+            .cursor_position()
+            .ok()
+            .and_then(|c| target.monitor_from_point(c.x, c.y))
+            .or_else(|| target.primary_monitor())?;
         let scale = monitor.scale_factor();
         let (mp, ms) = (monitor.position(), monitor.size());
-        let (pw, ph) = ((spec.w * scale).min(ms.width as f64 * 0.96), (spec.h * scale).min(ms.height as f64 * 0.94));
-        let (cx, cy) = match (spec.at_cursor, cursor) {
-            (true, Some(c)) => (c.x, c.y - ph * 0.25),
-            _ => (mp.x as f64 + ms.width as f64 / 2.0, mp.y as f64 + ms.height as f64 / 2.0 - ph * 0.04),
-        };
-        let x = (cx - pw / 2.0).clamp(mp.x as f64, (mp.x as f64 + ms.width as f64 - pw).max(mp.x as f64));
-        let y = (cy - ph / 2.0).clamp(mp.y as f64, (mp.y as f64 + ms.height as f64 - ph).max(mp.y as f64));
-        Some((pw / scale, ph / scale, x as i32, y as i32))
+        let (lw, min_w) = fitted_dimension(spec.w, spec.min_w, ms.width as f64, scale, 0.96, 320.0);
+        let (lh, min_h) = fitted_dimension(spec.h, spec.min_h, ms.height as f64, scale, 0.90, 260.0);
+        let (pw, ph) = (lw * scale, lh * scale);
+        let x = centered_origin(mp.x, ms.width, pw);
+        let y = centered_origin(mp.y, ms.height, ph);
+        Some((lw, lh, x, y, min_w, min_h))
+    }
+
+    fn centered_origin(origin: i32, extent: u32, window: f64) -> i32 {
+        (origin as f64 + (extent as f64 - window) / 2.0) as i32
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{centered_origin, fitted_dimension};
+
+        #[test]
+        fn child_windows_center_on_the_monitor_even_with_negative_origin() {
+            assert_eq!(centered_origin(-1920, 1920, 1000.0), -1460);
+            assert_eq!(centered_origin(0, 1600, 960.0), 320);
+        }
+
+        #[test]
+        fn child_window_minimum_fits_high_dpi_display() {
+            let (size, minimum) = fitted_dimension(1000.0, 760.0, 1280.0, 1.5, 0.96, 320.0);
+            assert!(size <= 1280.0 * 0.96 / 1.5);
+            assert!(minimum <= size);
+            assert!(minimum >= 320.0);
+
+            let tiny = 400.0 * 0.96 / 2.0;
+            let (size, minimum) = fitted_dimension(1000.0, 760.0, 400.0, 2.0, 0.96, 320.0);
+            assert!(size <= tiny);
+            assert!(minimum <= size);
+        }
     }
 
     fn icon() -> Option<Icon> {
         let img = include_bytes!("../assets/img/icon-window.rgba");
         Icon::from_rgba(img.to_vec(), 64, 64).ok()
     }
-
-    #[allow(dead_code)]
-    fn _unused(_: WindowId) {}
 }

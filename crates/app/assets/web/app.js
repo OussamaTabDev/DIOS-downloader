@@ -10,7 +10,82 @@
     htmx.ajax(method, url, Object.assign({ source: '#list', swap: 'none', values: values || {} }, opts));
   const dialogGet = (url) => htmx.ajax('GET', url, { source: '#list', target: '#modal-host', swap: 'beforeend' });
   const inField = (t) => t && (t.closest('input,textarea,select,[contenteditable=true]') !== null);
+  const focusable = (root) => $$('button:not([disabled]),input:not([disabled]):not(.tabr),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])', root)
+    .filter((el) => el.offsetParent !== null || el === document.activeElement);
   const modalOpen = () => $('dialog[open][data-modal]') !== null;
+  let tabGroupSeq = 0;
+  const enhanceTabs = (root = document) => {
+    $$('.tabs,.ptabs', root).forEach((tabs) => {
+      if (tabs.dataset.a11yTabs) return;
+      tabs.dataset.a11yTabs = `batiie-tabs-${++tabGroupSeq}`;
+      const radios = $$('.tabr', tabs);
+      const labels = $$('.tablist > label,.fl-tabs > label', tabs);
+      const panels = $$('.tabpanel,.ppanel', tabs);
+      const sync = () => {
+        radios.forEach((radio, i) => {
+          const label = labels[i], panel = panels[i];
+          if (!label || !panel) return;
+          const groupId = tabs.dataset.a11yTabs;
+          if (!label.id) label.id = `${groupId}-label-${i}`;
+          if (!panel.id) panel.id = `${groupId}-panel-${i}`;
+          label.setAttribute('role', 'tab');
+          label.setAttribute('aria-controls', panel.id);
+          label.setAttribute('aria-selected', String(radio.checked));
+          label.tabIndex = radio.checked ? 0 : -1;
+          panel.setAttribute('role', 'tabpanel');
+          panel.setAttribute('aria-labelledby', label.id);
+          panel.setAttribute('aria-hidden', String(!radio.checked));
+        });
+      };
+      labels.forEach((label, i) => {
+        label.addEventListener('click', () => requestAnimationFrame(sync));
+        label.addEventListener('keydown', (e) => {
+          if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+          e.preventDefault();
+          const step = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1;
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? labels.length - 1 : (i + step + labels.length) % labels.length;
+          labels[next]?.click();
+          labels[next]?.focus({ preventScroll: true });
+        });
+      });
+      radios.forEach((radio) => radio.addEventListener('change', sync));
+      sync();
+    });
+  };
+  const syncTorrentActions = (root = document) => {
+    const dialog = root.closest && root.closest('dialog');
+    const scope = root.matches && root.matches('dialog') ? root : (dialog || root);
+    const info = $('#tor-info', scope);
+    if (!info) return;
+    $$('button[name="act"]', scope).forEach((button) => { button.disabled = info.dataset.state !== 'ready'; });
+  };
+  const invalidateTorrentPreview = (target) => {
+    const form = target.closest && target.closest('#tor-form');
+    if (!form || !target.matches('input[name="mode"],input[name="magnet"],input[name="torrent_path"]')) return;
+    const revision = $('#tor-source-rev', form);
+    if (revision) revision.value = String((Number(revision.value) || 0) + 1);
+    const info = $('#tor-info', form);
+    if (info) { info.dataset.state = 'stale'; info.setAttribute('aria-busy', 'true'); }
+    syncTorrentActions(form);
+  };
+  document.addEventListener('input', (e) => invalidateTorrentPreview(e.target), true);
+  document.addEventListener('change', (e) => invalidateTorrentPreview(e.target), true);
+
+  /* ------------------------------------------------------- compact navigation */
+  const appShell = $('#app');
+  const categoryToggle = $('#category-toggle');
+  const setCategoriesOpen = (open) => {
+    if (!appShell || !categoryToggle) return;
+    appShell.classList.toggle('side-open', open);
+    categoryToggle.setAttribute('aria-expanded', String(open));
+  };
+  categoryToggle?.addEventListener('click', () => setCategoriesOpen(!appShell.classList.contains('side-open')));
+  document.addEventListener('click', (e) => {
+    if (!appShell || !appShell.classList.contains('side-open')) return;
+    if (e.target.closest('#category-toggle')) return;
+    if (e.target.closest('#sidebar [hx-post="/view"]')) { setCategoriesOpen(false); return; }
+    if (!e.target.closest('#sidebar')) setCategoriesOpen(false);
+  });
 
   /* ------------------------------------------------------------ dialogs */
   const host = $('#modal-host');
@@ -19,6 +94,7 @@
     if (d.dataset.shown) return;
     const twin = $$('dialog[data-modal]', host).find((o) => o !== d && o.id === d.id && o.dataset.keep !== undefined);
     if (twin) { d.remove(); const f = twin.querySelector('input.in'); if (f) f.focus(); return; }
+    const restore = document.activeElement;
     d.dataset.shown = '1';
     // the same window twice: the older one goes
     $$('dialog[data-modal]', host).forEach((o) => { if (o !== d && o.id === d.id) { closedByServer.add(o); o.close(); o.remove(); } });
@@ -26,8 +102,11 @@
       const url = d.dataset.onclose;
       if (url && !closedByServer.has(d)) htmx.ajax('POST', url, { source: '#list', swap: 'none' });
       d.remove();
+      if (restore && restore.isConnected && typeof restore.focus === 'function') restore.focus({ preventScroll: true });
     });
     d.showModal();
+    syncTorrentActions(d);
+    enhanceTabs(d);
     const first = d.querySelector('[autofocus]') || d.querySelector('input.in:not([type=hidden]):not([readonly]),textarea.in,select.in');
     if (first) { first.focus({ preventScroll: true }); if (first.select && first.tagName === 'INPUT' && first.type === 'text' && first.dataset.noselect === undefined) first.select(); }
   };
@@ -53,11 +132,23 @@
   const alertBox = (text) => {
     const d = document.createElement('dialog');
     d.className = 'dlg small'; d.dataset.modal = ''; d.id = 'alert-' + Date.now();
-    d.innerHTML = '<div class="dlg-head"><span class="dlg-title"></span></div><div class="dlg-body ask"><div class="ask-t sel-text"></div></div><div class="dlg-foot"><button type="button" class="btn primary" data-close autofocus></button></div>';
-    d.querySelector('.dlg-title').textContent = boot.notice || 'Batiie';
-    const t = d.querySelector('.ask-t');
-    String(text).split('\n').forEach((l) => { const p = document.createElement('p'); p.textContent = l; if (!l) p.innerHTML = '&nbsp;'; t.appendChild(p); });
-    d.querySelector('.btn').textContent = boot.ok || 'OK';
+    // built node by node: the message can carry a file name with < or & in it
+    const head = document.createElement('div'); head.className = 'dlg-head';
+    const title = document.createElement('span'); title.className = 'dlg-title'; title.textContent = boot.notice || 'Batiie';
+    head.appendChild(title);
+    const body = document.createElement('div'); body.className = 'dlg-body ask';
+    const box = document.createElement('div'); box.className = 'ask-t sel-text';
+    String(text).split('\n').forEach((l) => {
+      const p = document.createElement('p');
+      if (l) p.textContent = l; else p.innerHTML = '&nbsp;';
+      box.appendChild(p);
+    });
+    body.appendChild(box);
+    const foot = document.createElement('div'); foot.className = 'dlg-foot';
+    const ok = document.createElement('button'); ok.type = 'button'; ok.className = 'btn primary'; ok.setAttribute('data-close', ''); ok.autofocus = true;
+    ok.textContent = boot.ok || 'OK';
+    foot.appendChild(ok);
+    d.append(head, body, foot);
     host.appendChild(d);
   };
   const toast = (text) => {
@@ -84,15 +175,26 @@
     const old = e.detail.target || e.target;
     const id = old && old.id;
     // the element that was swapped in (the detail may still point at the one that went)
-    const t = id ? document.getElementById(id) : null;
+    const t = (id && document.getElementById(id)) || (old && old.dataset && old.dataset.look ? old : null);
     if (t && id === 'look') applyLook(t.dataset.look);
     if (t && id === 'title' && t.dataset.title) document.title = t.dataset.title;
+    syncTorrentActions(document);
+    if (id === 'tb-btns' && openMenu?.dataset.menu === 'tools') {
+      openMenu = $('.tb-tools');
+      if (openMenu && !drop.hidden) {
+        openMenu.classList.add('open');
+        openMenu.setAttribute('aria-expanded', 'true');
+        placeDrop();
+      }
+    }
   });
+  document.body.addEventListener('htmx:afterSettle', () => { syncTorrentActions(document); enhanceTabs(document); });
   const applyLook = (s) => {
     if (!s) return;
     const [theme, fs, family, lang, bg, bgs] = s.split('|');
     const h = document.documentElement;
     h.dataset.theme = theme;
+    document.querySelector('link[rel="icon"]')?.setAttribute('href', theme === '1' || theme === '5' ? '/static/logo-dark.svg' : '/static/logo.svg');
     h.style.setProperty('--fs', String(Math.min(2, Math.max(0.7, (+fs || 100) / 100))));
     h.style.setProperty('--bgs', String(Math.min(0.8, (+bgs || 45) / 100)));
     if (family) h.style.setProperty('--font', "'" + family.replace(/[^\w \-]/g, '') + "',system-ui,sans-serif"); else h.style.removeProperty('--font');
@@ -106,7 +208,10 @@
   const drop = $('#menu-drop'), ctx = $('#ctx');
   // hidden, not emptied: a request started from a menu item still needs that element to
   // exist when its answer arrives (htmx looks up the target from it)
-  const closeMenus = () => { drop.hidden = true; ctx.hidden = true; $$('.mt.open').forEach((b) => b.classList.remove('open')); };
+  const closeMenus = () => {
+    drop.hidden = true; ctx.hidden = true;
+    $$('.mt.open').forEach((b) => { b.classList.remove('open'); b.setAttribute('aria-expanded', 'false'); });
+  };
   let openMenu = null;
   const place = (menu, x, y) => {
     const m = menu.getBoundingClientRect(), w = innerWidth, h = innerHeight;
@@ -114,39 +219,51 @@
     if (y + m.height > h - 6) y = Math.max(6, h - m.height - 6);
     menu.style.left = x + 'px'; menu.style.top = y + 'px';
   };
+  const placeDrop = () => {
+    const menu = drop.firstElementChild;
+    if (!menu || !openMenu) return;
+    const r = openMenu.getBoundingClientRect();
+    menu.style.left = '0px'; menu.style.top = '0px';
+    const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+    place(menu, rtl ? r.right - menu.getBoundingClientRect().width : r.left, r.bottom + 2);
+  };
+  addEventListener('resize', () => { if (!drop.hidden) placeDrop(); });
   document.body.addEventListener('htmx:afterSwap', (e) => {
     const t = e.detail.target;
-    if (t === drop) drop.hidden = false;
+    if (t === drop) { drop.hidden = !openMenu; if (!openMenu) return; }
     if (t === ctx) ctx.hidden = false;
     if (t === drop && openMenu) {
-      const menu = drop.firstElementChild; if (!menu) return;
-      const r = openMenu.getBoundingClientRect();
-      menu.style.left = '0px'; menu.style.top = '0px';
-      const rtl = document.dir === 'rtl' || getComputedStyle(document.documentElement).direction === 'rtl';
-      place(menu, rtl ? r.right - menu.getBoundingClientRect().width : r.left, r.bottom + 2);
-      $$('.has-sub', menu).forEach(flipCheck);
+      placeDrop();
+      const first = $('.mi:not(.off)', drop);
+      if (first) first.focus({ preventScroll: true });
     }
-    if (t === ctx) { const menu = ctx.firstElementChild; if (menu) { place(menu, +menu.dataset.x, +menu.dataset.y); $$('.has-sub', menu).forEach(flipCheck); } }
+    if (t === ctx) { const menu = ctx.firstElementChild; if (menu) place(menu, +menu.dataset.x, +menu.dataset.y); }
   });
-  const flipCheck = (li) => {
-    li.addEventListener('mouseenter', () => {
-      const sm = li.querySelector('.submenu'); if (!sm) return;
-      li.classList.remove('flip', 'up');
-      const r = li.getBoundingClientRect(), w = sm.offsetWidth || 220, hh = sm.scrollHeight || 200;
-      const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
-      if (rtl ? r.left - w < 4 : r.right + w > innerWidth - 4) li.classList.add('flip');
-      if (r.top + hh > innerHeight - 6) li.classList.add('up');
-    });
-  };
+  // one delegated listener: the menus are replaced on every request, a listener on the
+  // submenu item itself would sit on an element that is already gone
+  document.addEventListener('mouseover', (e) => {
+    const li = e.target.closest('.menu .has-sub');
+    if (!li) return;
+    const sm = li.querySelector('.submenu'); if (!sm) return;
+    li.classList.remove('flip', 'up');
+    const r = li.getBoundingClientRect(), w = sm.offsetWidth || 220, hh = sm.scrollHeight || 200;
+    const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+    if (rtl ? r.left - w < 4 : r.right + w > innerWidth - 4) li.classList.add('flip');
+    if (r.top + hh > innerHeight - 6) li.classList.add('up');
+  });
   document.addEventListener('click', (e) => {
     const mt = e.target.closest('.mt');
     if (mt) {
-      if (openMenu === mt) { closeMenus(); openMenu = null; e.stopPropagation(); e.preventDefault(); return; }
-      closeMenus(); openMenu = mt; mt.classList.add('open');
+      if (openMenu === mt) { closeMenus(); openMenu = null; mt.focus({ preventScroll: true }); e.stopPropagation(); e.preventDefault(); return; }
+      closeMenus(); openMenu = mt; mt.classList.add('open'); mt.setAttribute('aria-expanded', 'true');
       return;
     }
     if (e.target.closest('.menu .mi.has-sub')) return;
-    if (e.target.closest('.menu .mi')) { setTimeout(() => { closeMenus(); openMenu = null; }, 0); return; }
+    if (e.target.closest('.menu .mi')) {
+      openMenu?.focus({ preventScroll: true });
+      setTimeout(() => { closeMenus(); openMenu = null; }, 0);
+      return;
+    }
     if (!e.target.closest('.menu')) { closeMenus(); openMenu = null; }
   }, true);
   document.addEventListener('mouseover', (e) => {
@@ -158,12 +275,100 @@
   /* ------------------------------------------------------------ the list */
   const list = $('#list');
   const rowOf = (e) => e.target.closest('.row');
+  const selectionBox = document.createElement('div');
+  selectionBox.className = 'selection-box';
+  selectionBox.hidden = true;
+  document.body.appendChild(selectionBox);
+  let pendingSelection = null, dragSelection = null, suppressListClick = false;
+  const selectedInBox = (x, y, state) => {
+    const scroll = $('#lscroll').getBoundingClientRect();
+    const header = $('#lhead').getBoundingClientRect();
+    const left = Math.max(Math.min(state.x, x), scroll.left);
+    const right = Math.min(Math.max(state.x, x), scroll.right);
+    const top = Math.max(Math.min(state.y, y), scroll.top, header.bottom);
+    const bottom = Math.min(Math.max(state.y, y), scroll.bottom);
+    selectionBox.style.left = left + 'px';
+    selectionBox.style.top = top + 'px';
+    selectionBox.style.width = Math.max(0, right - left) + 'px';
+    selectionBox.style.height = Math.max(0, bottom - top) + 'px';
+    const ids = [];
+    if (right >= left && bottom >= top) {
+      $$('.row', list).forEach((row) => {
+        const r = row.getBoundingClientRect();
+        const hit = r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom;
+        const id = row.dataset.id;
+        row.classList.toggle('sel', state.base.has(id) || hit);
+        row.setAttribute('aria-selected', String(state.base.has(id) || hit));
+        if (hit) ids.push(id);
+      });
+    } else {
+      $$('.row', list).forEach((row) => {
+        const id = row.dataset.id;
+        row.classList.toggle('sel', state.base.has(id));
+        row.setAttribute('aria-selected', String(state.base.has(id)));
+      });
+    }
+    return ids;
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.isPrimary === false || inField(e.target) || e.target.closest('.rq')) return;
+    if (e.target.closest('#list') !== list) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const original = new Set($$('.row.sel', list).map((row) => row.dataset.id));
+    pendingSelection = {
+      pointerId: e.pointerId, x: e.clientX, y: e.clientY, ctrl,
+      anchor: rowOf(e)?.dataset.id || '',
+      original,
+      base: ctrl ? original : new Set(),
+    };
+  }, true);
+  document.addEventListener('pointermove', (e) => {
+    if (pendingSelection && pendingSelection.pointerId === e.pointerId) {
+      if (Math.hypot(e.clientX - pendingSelection.x, e.clientY - pendingSelection.y) < 4) return;
+      dragSelection = pendingSelection;
+      pendingSelection = null;
+      list.setPointerCapture(e.pointerId);
+      selectionBox.hidden = false;
+    }
+    if (!dragSelection || dragSelection.pointerId !== e.pointerId) return;
+    selectedInBox(e.clientX, e.clientY, dragSelection);
+    e.preventDefault();
+  }, true);
+  document.addEventListener('pointerup', (e) => {
+    if (pendingSelection && pendingSelection.pointerId === e.pointerId) { pendingSelection = null; return; }
+    if (!dragSelection || dragSelection.pointerId !== e.pointerId) return;
+    const state = dragSelection;
+    const ids = selectedInBox(e.clientX, e.clientY, state);
+    const endRow = document.elementFromPoint(e.clientX, e.clientY)?.closest('.row');
+    const anchor = state.anchor || ids[0] || '';
+    const focus = endRow && ids.includes(endRow.dataset.id) ? endRow.dataset.id : (ids[ids.length - 1] || '');
+    dragSelection = null;
+    selectionBox.hidden = true;
+    suppressListClick = true;
+    setTimeout(() => { suppressListClick = false; }, 0);
+    ajax('POST', '/sel/drag', { ids: ids.join(','), anchor, focus, ctrl: state.ctrl ? 1 : 0 });
+  }, true);
+  document.addEventListener('pointercancel', (e) => {
+    if (pendingSelection && pendingSelection.pointerId === e.pointerId) pendingSelection = null;
+    if (!dragSelection || dragSelection.pointerId !== e.pointerId) return;
+    $$('.row', list).forEach((row) => {
+      const selected = dragSelection.original.has(row.dataset.id);
+      row.classList.toggle('sel', selected);
+      row.setAttribute('aria-selected', String(selected));
+    });
+    dragSelection = null;
+    selectionBox.hidden = true;
+  }, true);
   document.addEventListener('click', (e) => {
+    if (suppressListClick) { suppressListClick = false; e.preventDefault(); return; }
     // the small buttons that show when the pointer is over a line
     const q = e.target.closest('.rq');
     if (q) { e.stopPropagation(); e.preventDefault(); ajax('POST', q.dataset.act, { id: q.closest('.row').dataset.id }); return; }
     const row = rowOf(e);
-    if (row && list.contains(row)) ajax('POST', '/sel/click', { id: row.dataset.id, ctrl: e.ctrlKey || e.metaKey ? 1 : 0, shift: e.shiftKey ? 1 : 0 });
+    if (row && list.contains(row)) {
+      row.focus({ preventScroll: true });
+      ajax('POST', '/sel/click', { id: row.dataset.id, ctrl: e.ctrlKey || e.metaKey ? 1 : 0, shift: e.shiftKey ? 1 : 0 });
+    }
   });
   document.addEventListener('dblclick', (e) => {
     const row = rowOf(e);
@@ -179,8 +384,61 @@
 
   /* ------------------------------------------------------------ keyboard */
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { if (!drop.hidden && drop.firstChild || !ctx.hidden && ctx.firstChild) { closeMenus(); openMenu = null; e.preventDefault(); } return; }
+    const menu = e.target.closest('.menu');
+    if (menu) {
+      const items = $$('.mi:not(.off)', menu).filter((item) => item.offsetParent !== null);
+      const current = items.indexOf(e.target.closest('.mi'));
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        const step = e.key === 'ArrowUp' ? -1 : 1;
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (current + step + items.length) % items.length;
+        items[next]?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenus();
+        openMenu?.focus({ preventScroll: true });
+        openMenu = null;
+        return;
+      }
+      if (e.key === 'ArrowRight' && current >= 0 && items[current].classList.contains('has-sub')) {
+        e.preventDefault();
+        const first = $('.mi:not(.off)', items[current].querySelector('.submenu'));
+        first?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.key === 'ArrowLeft' && e.target.closest('.submenu')) {
+        e.preventDefault();
+        e.target.closest('.submenu').parentElement?.focus({ preventScroll: true });
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && current >= 0 && !items[current].classList.contains('has-sub')) {
+        e.preventDefault();
+        items[current].click();
+        return;
+      }
+      return;
+    }
+    const activeDialog = e.target.closest('dialog[open][data-modal]') || $('dialog[open][data-modal]');
+    if (activeDialog && e.key === 'Tab') {
+      const items = focusable(activeDialog);
+      if (items.length) {
+        const current = items.indexOf(document.activeElement);
+        const next = current < 0 ? (e.shiftKey ? items.length - 1 : 0) : (e.shiftKey ? (current === 0 ? items.length - 1 : current - 1) : (current + 1) % items.length);
+        e.preventDefault();
+        items[next].focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (appShell && appShell.classList.contains('side-open')) { setCategoriesOpen(false); e.preventDefault(); return; }
+      if (!drop.hidden && drop.firstChild || !ctx.hidden && ctx.firstChild) { closeMenus(); openMenu = null; e.preventDefault(); }
+      return;
+    }
     if (modalOpen()) return;
+    const commandControl = e.target.closest('button,a,select,textarea,input,[role="menuitem"],[role="tab"],[contenteditable="true"]');
+    if (commandControl) return;
     const typing = inField(e.target);
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key;
@@ -197,12 +455,16 @@
     if (k === 'F1' || (k === '?' && !mod)) { e.preventDefault(); dialogGet('/dlg/shortcuts'); return; }
     if (k === 'F3') { e.preventDefault(); ajax('POST', '/act/findnext'); return; }
     if (k === 'Delete') { e.preventDefault(); ajax('POST', '/act/delete'); return; }
-    if (k === 'Enter') { e.preventDefault(); ajax('POST', '/act/activate', {}); return; }
+    if (k === 'Enter') {
+      const row = e.target.closest('.row') || $('.row.foc');
+      if (row && row.dataset.id) { e.preventDefault(); ajax('POST', '/act/activate', { id: row.dataset.id }); }
+      return;
+    }
     const map = { ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end', PageUp: 'pgup', PageDown: 'pgdn' };
     if (map[k]) {
       e.preventDefault();
       ajax('POST', '/sel/key', { k: map[k], shift: e.shiftKey ? 1 : 0 });
-      requestAnimationFrame(() => setTimeout(() => { const f = $('.row.foc'); if (f) f.scrollIntoView({ block: 'nearest' }); }, 60));
+      requestAnimationFrame(() => setTimeout(() => { const f = $('.row.foc'); if (f) { f.scrollIntoView({ block: 'nearest' }); f.focus({ preventScroll: true }); } }, 60));
     }
   });
 
@@ -306,7 +568,10 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-checkall]'); if (!b) return;
     const scope = b.closest('dialog,form') || document;
-    $$(b.dataset.checkall, scope).forEach((c) => { c.checked = b.dataset.state !== '0'; c.dispatchEvent(new Event('change', { bubbles: true })); });
+    let changed = false;
+    $$(b.dataset.checkall, scope).forEach((c) => { const checked = b.dataset.state !== '0'; if (c.checked !== checked) { c.checked = checked; changed = true; } });
+    // One bulk update even for torrents with thousands of files, not one request per checkbox.
+    if (changed) { const list = b.closest('.tor-file-list'); if (list) htmx.trigger(list, 'change'); }
   });
   // fields that follow another one (a "use this" check box that enables inputs)
   const syncDeps = (root) => $$('[data-enable]', root || document).forEach((el) => {
@@ -338,7 +603,9 @@
 
   // copy a value
   document.addEventListener('click', (e) => {
-    const c = e.target.closest('[data-copy]');
-    if (c) { navigator.clipboard && navigator.clipboard.writeText(c.dataset.copy).then(() => toast(boot.copied || 'Copied')); }
+    const c = e.target.closest('[data-copy],[data-copy-from]');
+    if (!c || !navigator.clipboard) return;
+    const value = c.dataset.copyFrom ? $(c.dataset.copyFrom)?.value : c.dataset.copy;
+    if (value) navigator.clipboard.writeText(value).then(() => toast(boot.copied || 'Copied')).catch(() => {});
   });
 })();

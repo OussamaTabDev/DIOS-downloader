@@ -102,7 +102,7 @@ Renaming an existing project without saying where it came from would be dishones
 
 ## Download & install
 
-All installers are published on the repository's **[Releases](https://github.com/OussamaTabDev/DIOS-downloader/releases/latest)** page — always the newest version, since only one release is kept at a time.
+The newest installers are published on the repository's **[latest release](https://github.com/OussamaTabDev/DIOS-downloader/releases/latest)** page. Older releases and their tags remain available in the release history.
 
 ### Windows 10 / 11
 
@@ -163,7 +163,7 @@ Install it from inside the program (**Help → Add Batiie to my browser**):
 
 ## Build from source
 
-The project is a Cargo workspace with two crates: `crates/engine` (the download engine, no UI) and `crates/app` (the program: the htmx interface). The previous Slint interface is kept in `legacy/slint-app`.
+The project is a Cargo workspace with two crates: `crates/engine` (the download engine, no UI) and `crates/app` (the program: the htmx interface).
 
 ### Prerequisites
 
@@ -213,7 +213,7 @@ node extension/test/background.sim.js
 
 The workflow **`.github/workflows/build.yml`** does everything automatically, pinned to exact commit SHAs so a moved tag can never change a build.
 
-**Jobs:** `windows` (tests, dependency audit, FFmpeg/yt-dlp gathering with checksum verification, Inno Setup installer, signed `version.json`, optional Mozilla add-on signing) → `linux` (Ubuntu 22.04 runner for glibc 2.35 compatibility; runs `./build-linux.sh` for all four packages) → `publish` (only for releases; gathers everything, creates the GitHub release, deletes older ones).
+**Jobs:** `windows` (tests, dependency audit, FFmpeg/yt-dlp gathering with checksum verification, Inno Setup installer, signed `version.json`, optional Mozilla add-on signing) and `linux` (Ubuntu 22.04 runner for glibc 2.35 compatibility; runs `./build-linux.sh` for all four packages) build in parallel. `publish` waits for both, gathers the packages, and creates the GitHub release while preserving older releases and tags.
 
 ### 1. One-time setup — secrets
 
@@ -251,15 +251,16 @@ A release is created **only** when a push to `main` carries **`[release]`** in t
 
 ```bash
 # 1) bump the version once — every crate inherits it
-sed -i 's/^version = ".*"/version = "2.0.0"/' Cargo.toml
+sed -i 's/^version = ".*"/version = "2.5.0"/' Cargo.toml
+cargo check --workspace               # update Cargo.lock and check both crates
 
 # 2) commit and push; the word [release] is the trigger
 git add -A
-git commit -m "Batiie 2.0.0 [release]"
+git commit -m "Batiie 2.5.0 [release]"
 git push origin main
 ```
 
-The `publish` job creates release **`v2.0.0`** with:
+The `publish` job creates release **`v2.5.0`** with:
 
 ```
 Batiie-Setup.exe                Windows installer
@@ -275,7 +276,7 @@ SHA256SUMS                              checksums of every file
 
 Check the result with `gh release view`. Notes:
 
-- **Rolling latest**: only the newest release stays; older releases *and their tags* are deleted automatically, so `releases/latest` is always current.
+- **Latest release**: the new release is marked as latest; older releases and their tags are preserved.
 - Re-releasing an existing version is skipped; pushing tag `vX.Y.Z` by hand is validated against `Cargo.toml` and fails on a mismatch.
 - A commit that touches `.github/workflows/**` must be pushed with a token that has the **`workflow` scope** (`gh auth refresh -s workflow`), or GitHub rejects the push — see [the troubleshooting note](#faq--troubleshooting).
 
@@ -366,7 +367,6 @@ Open an [issue](https://github.com/OussamaTabDev/DIOS-downloader/issues) with yo
 │     └─ src/             main.rs, shell.rs (native window), state.rs, api.rs (add-on bridge),
 │        └─ web/          the server: page.rs (main window), add.rs, batch.rs, progress.rs,
 │                         settings.rs, sched.rs, torrent.rs, grab.rs, playlist.rs, info.rs, …
-├─ legacy/slint-app/      the previous Slint interface (kept for reference; builds on its own)
 ├─ extension/             browser add-on (Chrome/Edge + Firefox manifests, tests)
 ├─ assets/                logo, .desktop file
 ├─ packaging/linux/       make-deb.sh · make-rpm.sh · make-appimage.sh
@@ -383,6 +383,7 @@ Open an [issue](https://github.com/OussamaTabDev/DIOS-downloader/issues) with yo
 
 | Version | Date | Notes |
 |---|---|---|
+| **2.5.0** | 2026-12 | Updated desktop and browser-extension interfaces; theme-aware SVG branding for Dark and Black modes; release history preserved |
 | **2.0.0** | 2026-11 | Renamed **Batiaa → Batiie** (program, crates, installer, packages, add-on branding); everything else carried over unchanged |
 | **1.1.0** | 2026-10 | Renamed **Ezoo Download → Batiaa** with a new logo; redesigned, IDM-style interface; Linux packaging (`.deb`/`.rpm`/`.AppImage`/tar.gz); automated GitHub builds & signed releases; fresh update-signing key |
 | 1.0.5 | 2026-10 | *Ezoo Download* — original project, see the origin section above |

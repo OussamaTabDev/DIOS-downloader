@@ -3,8 +3,7 @@
 use std::fs::File;
 use std::io;
 
-#[allow(unused_mut)]
-pub fn write_at(file: &File, buf: &[u8], mut offset: u64) -> io::Result<()> {
+pub fn write_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;
@@ -13,6 +12,7 @@ pub fn write_at(file: &File, buf: &[u8], mut offset: u64) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileExt;
+        let mut offset = offset;
         let mut rest = buf;
         while !rest.is_empty() {
             let n = file.seek_write(rest, offset)?;

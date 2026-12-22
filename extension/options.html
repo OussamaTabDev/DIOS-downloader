@@ -1,34 +1,46 @@
 <!doctype html>
 <html>
 <head>
-<meta charset="utf-8">
-<title>Batiie - Settings</title>
-<style>
-  body { font: 14px/1.5 "Segoe UI", system-ui, sans-serif; color: #1f2733; margin: 0; padding: 18px 22px; min-width: 420px; background: #f4f6fa; }
-  h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 18px; }
-  h2 img { width: 28px; height: 28px; }
-  .card { background: #fff; border-radius: 10px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
-  label { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
-  select { padding: 3px 6px; border: 1px solid #d5dbe4; border-radius: 6px; font: inherit; }
-  input[type=number] { width: 90px; padding: 4px 8px; border: 1px solid #d5dbe4; border-radius: 6px; font: inherit; }
-  .saved { color: #1a9e5a; font-size: 12px; height: 16px; margin-top: 8px; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Batiie — Settings</title>
+  <link rel="stylesheet" href="ui.css">
 </head>
-<body>
-  <h2><img src="icons/icon48.png" alt="">Batiie — Settings</h2>
-  <div class="card">
-    <label><input type="checkbox" id="intercept"> Send browser downloads to Batiie</label>
-    <label>Ignore files smaller than <input type="number" id="minSize" min="0"> KB</label>
-    <label>App port <input type="number" id="port" min="1024" max="65535"></label>
-    <label>Size of the "Download this video" button
+<body class="options">
+  <header class="options-header">
+    <div class="brand">
+      <img src="icons/icon48.png" alt="">
+      <div class="brand-copy"><strong>Batiie</strong><small>Browser companion</small></div>
+    </div>
+    <p>Control browser handoff, media button appearance, and local connection settings.</p>
+  </header>
+  <main class="card">
+    <div class="card-heading">
+      <h1>Browser integration</h1>
+      <p>Downloads are sent only while Batiie is running and matching your app rules.</p>
+    </div>
+    <label class="setting-toggle">
+      <input type="checkbox" id="intercept">
+      <span class="setting-copy"><span class="setting-title">Send browser downloads to Batiie</span><span class="setting-description">Turn this off to keep all browser downloads in the browser.</span></span>
+    </label>
+    <label class="field-row">
+      <span class="field-copy"><span>Ignore files smaller than</span><small>Browser downloads under this size stay in the browser.</small></span>
+      <span><input type="number" id="minSize" min="0" step="1"> KB</span>
+    </label>
+    <label class="field-row">
+      <span class="field-copy"><span>App port</span><small>Must match Batiie’s browser integration port.</small></span>
+      <input type="number" id="port" min="1024" max="65535" step="1">
+    </label>
+    <label class="field-row">
+      <span class="field-copy"><span>On-page download button</span><small>Choose the size shown on video players.</small></span>
       <select id="bubbleSize">
         <option value="small">Small</option>
         <option value="normal">Normal</option>
         <option value="large">Large</option>
       </select>
     </label>
-  </div>
-  <div class="saved" id="saved"></div>
+    <div class="saved" id="saved" role="status" aria-live="polite"></div>
+  </main>
   <script src="options.js"></script>
 </body>
 </html>

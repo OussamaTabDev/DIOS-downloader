@@ -78,8 +78,8 @@ chmod 755 "$APPDIR/usr/bin/Batiie"
 for ext in extension extension-firefox; do
     [ -d "$STAGE/$ext" ] && cp -r "$STAGE/$ext" "$APPDIR/usr/bin/$ext"
 done
-ls "$STAGE"/batiie-firefox-*.xpi >/dev/null 2>&1 && \
-    cp "$STAGE"/batiie-firefox-*.xpi "$APPDIR/usr/bin/" || true
+ls "$STAGE"/batiie-firefox*.xpi >/dev/null 2>&1 && \
+    cp "$STAGE"/batiie-firefox*.xpi "$APPDIR/usr/bin/" || true
 [ -f "$STAGE/THIRD-PARTY-NOTICES.txt" ] && cp "$STAGE/THIRD-PARTY-NOTICES.txt" "$APPDIR/usr/bin/"
 
 # desktop entry + icons (appimagetool reads them from the AppDir root)

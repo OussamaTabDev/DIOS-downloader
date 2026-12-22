@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Batiie Connect",
-  "version": "2.0.0",
+  "name": "Batiie Tentacles",
+  "version": "2.0.1",
   "description": "Send downloads, videos and links from your browser to Batiie.",
   "permissions": [
     "downloads",
@@ -53,7 +53,7 @@
   ],
   "browser_specific_settings": {
     "gecko": {
-      "id": "dios-downloader@dios.com",
+      "id": "batiie@batiie.app",
       "strict_min_version": "140.0",
       "update_url": "https://github.com/OussamaTabDev/DIOS-downloader/releases/latest/download/firefox-updates.json",
       "data_collection_permissions": {

@@ -13,7 +13,7 @@ use axum::Router;
 use batiie_engine::config::{AfterDone, MAIN_QUEUE};
 use batiie_engine::{DownloadId, DownloadKind, DownloadView, NewDownload, RequestHeaders, Status};
 use maud::{html, Markup};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type Params = Form<HashMap<String, String>>;
 
@@ -25,6 +25,7 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/sel/click", post(sel_click))
         .route("/sel/all", post(sel_all))
         .route("/sel/key", post(sel_key))
+        .route("/sel/drag", post(sel_drag))
         .route("/ctx", post(context_menu))
         .route("/act/queue/{op}", post(act_queue))
         .route("/act/to-queue", post(to_queue))
@@ -225,6 +226,28 @@ pub fn select_all(app: &App) {
     ui.sel = ids;
 }
 
+/// Replace or extend the selection with the visible rows covered by a drag box.
+async fn sel_drag(State(app): State<Shared>, Form(p): Params) -> Response {
+    let snap = super::page::snap(&app);
+    let visible: HashSet<u64> = snap.shown.iter().map(|v| v.id).collect();
+    let requested: HashSet<u64> = get(&p, "ids")
+        .split(',')
+        .filter_map(|id| id.parse().ok())
+        .filter(|id| visible.contains(id))
+        .collect();
+    let anchor = get(&p, "anchor").parse::<u64>().ok();
+    let focus = get(&p, "focus").parse::<u64>().ok();
+    let mut ui = app.ui();
+    let mut selected = requested;
+    if flag(&p, "ctrl") {
+        selected.extend(ui.sel.iter().copied());
+    }
+    ui.sel = snap.all.iter().map(|v| v.id).filter(|id| selected.contains(id)).collect();
+    ui.anchor = anchor.filter(|id| ui.sel.contains(id)).or_else(|| ui.sel.first().copied());
+    ui.focus = focus.filter(|id| ui.sel.contains(id)).or_else(|| ui.sel.last().copied());
+    done(&app)
+}
+
 /// Arrow keys, Home / End, PageUp / PageDown.
 async fn sel_key(State(app): State<Shared>, Form(p): Params) -> Response {
     let order: Vec<u64> = super::page::snap(&app).shown.iter().map(|v| v.id).collect();
@@ -335,6 +358,19 @@ pub fn set_clipboard(text: String) {
     clipboard::mark_self_copy();
 }
 
+fn completed_file_missing(status: Status, path: &std::path::Path) -> bool {
+    status == Status::Completed && matches!(path.try_exists(), Ok(false))
+}
+
+fn missing_completed(app: &App) -> Vec<DownloadId> {
+    app.mgr
+        .snapshot()
+        .into_iter()
+        .filter(|v| completed_file_missing(v.status, &v.save_path))
+        .map(|v| v.id)
+        .collect()
+}
+
 /// The progress window of a download that was just started (Options > Downloads).
 pub fn show_progress_for_start(app: &App, id: DownloadId) {
     if app.mgr.peek(|s| s.progress_mode) <= 1 {
@@ -373,6 +409,26 @@ async fn act(State(app): State<Shared>, Path(name): Path<String>, Form(p): Param
             return modal(confirm("c-restart", &t("Redownload"), &text, &t("OK"), "/do/restart", serde_json::json!({ "ids": csv })));
         }
         "delete" => return delete_dialog(&app, &ids),
+        "cleanmissing" => {
+            let ids = missing_completed(&app);
+            if ids.is_empty() {
+                app.toast(t("No missing downloads found."));
+                return done(&app);
+            }
+            let text = tf(
+                "Remove these {} finished downloads with missing files from the list?\n\nOnly the list entries are removed. No files are deleted.",
+                &[&ids.len()],
+            );
+            let csv = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+            return modal(confirm(
+                "c-cleanmissing",
+                &t("Clean Missing"),
+                &text,
+                &t("OK"),
+                "/do/cleanmissing",
+                serde_json::json!({ "ids": csv }),
+            ));
+        }
         "deletedone" => {
             let n = app.mgr.snapshot().iter().filter(|v| v.status == Status::Completed).count();
             if n == 0 {
@@ -569,6 +625,27 @@ async fn do_it(State(app): State<Shared>, Path(name): Path<String>, Form(p): Par
             app.mgr.remove_completed();
             return closing(&app, "c-deldone");
         }
+        "cleanmissing" => {
+            let missing: HashSet<DownloadId> = missing_completed(&app).into_iter().collect();
+            let ids: Vec<DownloadId> = ids.into_iter().filter(|id| missing.contains(id)).collect();
+            if !ids.is_empty() {
+                app.mgr.remove_many(&ids);
+                let removed: HashSet<DownloadId> = ids.iter().copied().collect();
+                let mut ui = app.ui();
+                ui.sel.retain(|id| !removed.contains(id));
+                if ui.focus.map(|id| removed.contains(&id)).unwrap_or(false) {
+                    ui.focus = None;
+                }
+                if ui.anchor.map(|id| removed.contains(&id)).unwrap_or(false) {
+                    ui.anchor = None;
+                }
+                drop(ui);
+                for id in &ids {
+                    super::progress::close_window(&app, *id);
+                }
+            }
+            return closing(&app, "c-cleanmissing");
+        }
         _ => {}
     }
     StatusCode::NOT_FOUND.into_response()
@@ -601,7 +678,7 @@ async fn all_done(State(app): State<Shared>, Path(n): Path<i32>) -> Response {
 
 async fn theme(State(app): State<Shared>, Path(n): Path<u32>) -> Response {
     let mut s = app.mgr.settings();
-    s.theme = n.min(8);
+    s.theme = batiie_engine::config::normalize_theme(n);
     let _ = app.mgr.set_settings(s);
     done(&app)
 }
@@ -627,7 +704,7 @@ async fn toolbar_size(State(app): State<Shared>, Path(size): Path<String>) -> Re
 // ---------------------------------------------------------------- the native pickers
 
 /// "Browse…": the system's folder / file window. The answer is the text box again.
-async fn pick(State(app): State<Shared>, Path(kind): Path<String>, Form(p): Params) -> Response {
+async fn pick(Path(kind): Path<String>, Form(p): Params) -> Response {
     let name = get(&p, "name");
     let current = p.get(&name).cloned().unwrap_or_default();
     let start = std::path::PathBuf::from(&current);
@@ -636,7 +713,6 @@ async fn pick(State(app): State<Shared>, Path(kind): Path<String>, Form(p): Para
     if let Some(d) = dir {
         dlg = dlg.set_directory(d);
     }
-    let _ = &app;
     let picked: Option<String> = match kind.as_str() {
         "folder" => dlg.pick_folder().await.map(|h| h.path().display().to_string()),
         "file" => dlg.pick_file().await.map(|h| h.path().display().to_string()),
@@ -655,13 +731,17 @@ async fn pick(State(app): State<Shared>, Path(kind): Path<String>, Form(p): Para
         _ => None,
     };
     let value = picked.unwrap_or(current);
-    // the picture behind the window shows at once (Options > Appearance)
+    // Picker responses replace their input, so preserve its torrent resolve behavior.
     let live = name == "bg_image";
+    let torrent = name == "torrent_path";
     html! {
         input class="in" type="text" name=(name) value=(value) autocomplete="off" spellcheck="false"
-            hx-post=[live.then_some("/dlg/settings/preview")] hx-trigger=[live.then_some("change")]
-            hx-include=[live.then_some("#st-form [name=theme],#st-form [name=text_size],#st-form [name=font],#st-form [name=bg_image],#st-form [name=bg_strength]")] hx-swap=[live.then_some("none")]
-            data-fire=[live.then_some("1")];
+            hx-post=[live.then_some("/dlg/settings/preview").or(torrent.then_some("/dlg/torrent/resolve"))]
+            hx-trigger=[live.then_some("change").or(torrent.then_some("load, change"))]
+            hx-include=[live.then_some("#st-form [name=theme],#st-form [name=text_size],#st-form [name=font],#st-form [name=bg_image],#st-form [name=bg_strength]").or(torrent.then_some("#tor-form"))]
+            hx-target=[torrent.then_some("#tor-info")]
+            hx-swap=[live.then_some("none").or(torrent.then_some("outerHTML"))]
+            data-fire=[live.then_some("1").or(torrent.then_some("1"))];
     }
     .into_response()
 }
@@ -950,6 +1030,21 @@ mod tests {
             Clip::Magnet("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567".into())
         );
         assert_eq!(classify("0123456789abcdef0123456789abcdef0123456"), Clip::Nothing);
+    }
+
+    #[test]
+    fn cleanup_only_matches_missing_completed_files() {
+        let path = std::env::temp_dir().join(format!(
+            "batiie-missing-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        assert!(completed_file_missing(Status::Completed, &path));
+        assert!(!completed_file_missing(Status::Paused, &path));
+        std::fs::write(&path, b"keep").unwrap();
+        assert!(!completed_file_missing(Status::Completed, &path));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

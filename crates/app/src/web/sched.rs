@@ -1,6 +1,6 @@
 //! The Scheduler: every queue with its start / stop times, its limits and the order of
 //! its files.
-use super::actions::{closing, done, flag, get, modal, Params};
+use super::actions::{done, flag, get, modal, Params};
 use super::ui::*;
 use super::Shared;
 use crate::i18n::{t, tf};
@@ -347,9 +347,4 @@ async fn file_op(State(app): State<Shared>, Path(op): Path<String>, Query(q): Q,
     }
     app.wake.notify_waiters();
     files(&app, qid, selected).into_response()
-}
-
-#[allow(dead_code)]
-fn unused(app: &App) -> Response {
-    closing(app, "")
 }
