@@ -10,6 +10,8 @@
 
 use crate::i18n::t;
 use std::collections::HashSet;
+#[cfg(not(windows))]
+use std::path::Path;
 use std::path::PathBuf;
 
 /// Store pages of the published extension. Empty = not published yet:
