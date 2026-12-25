@@ -87,7 +87,7 @@ fn preview_text(p: &HashMap<String, String>) -> String {
 
 fn preview_box(text: &str) -> Markup {
     html! {
-        div id="bpreview" class="mono sel-text hint" style="white-space:pre-wrap;word-break:break-all;min-height:3.2em" { (text) }
+        div id="bpreview" class="mono sel-text hint preview-box" style="white-space:pre-wrap;word-break:break-all;min-height:3.2em" { (text) }
     }
 }
 
@@ -106,15 +106,13 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
         html! {
             form hx-post="/dlg/batch/ok" hx-swap="none" {
                 div class="dlg-body modes" {
-                    div class="row-flex" {
-                        label class="chk" { input type="radio" name="mode" value="0" checked; span class="box" { (icon("check")) } span class="chk-l" { (t("List of links")) } }
+                    div class="seg" { label class="chk" { input type="radio" name="mode" value="0" checked; span class="box" { (icon("check")) } span class="chk-l" { (t("List of links")) } }
                         label class="chk" { input type="radio" name="mode" value="1"; span class="box" { (icon("check")) } span class="chk-l" { (t("Address with a pattern (*)")) } }
                     }
                     div data-mode="0" class="col" {
                         (hint(&t("Paste the links, one per line. They download one after another in the queue you choose.")))
                         textarea id="blinks" class="in mono" name="links" rows="9" spellcheck="false" placeholder="https://" aria-label=(t("Links, one per line")) { (extract_links(&text).join("\n")) }
                         div class="row-flex batch-paste" {
-                            button type="button" class="btn sm" hx-post="/dlg/batch/paste" hx-include="#blinks" hx-target="#blinks" hx-swap="outerHTML" { (icon("copy")) (t("Paste from clipboard")) }
                             span class="hint" { (t("Only http:// and https:// links are added.")) }
                         }
                     }
@@ -123,20 +121,18 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                         input class="in" type="text" name="pattern" placeholder=(t("https://www.site.com/pictures/img*.jpg")) autocomplete="off" spellcheck="false"
                             hx-post="/dlg/batch/preview" hx-trigger="input changed delay:150ms" hx-include="closest form" hx-target="#bpreview" hx-swap="outerHTML";
                         (check("letters", &t("Letters (a-z) instead of numbers"), false))
-                        div class="row-flex" hx-post="/dlg/batch/preview" hx-trigger="input changed delay:150ms, change" hx-include="closest form" hx-target="#bpreview" hx-swap="outerHTML" {
+                        div class="tri" hx-post="/dlg/batch/preview" hx-trigger="input changed delay:150ms, change" hx-include="closest form" hx-target="#bpreview" hx-swap="outerHTML" {
                             (field(&t("From"), text_in("from", "1")))
                             (field(&t("To"), text_in("to", "10")))
                             (field(&t("Wildcard size"), number("size", 1, 1, 10)))
                         }
                         (hint(&t("Wildcard size 3 makes 001, 002 … 010.")))
                         (preview_box(""))
-                        div class="row-flex" {
-                            (field(&t("Login"), html! { input class="in" type="text" name="user" placeholder=(t("optional")) autocomplete="off"; }))
+                        div class="out-grid" { (field(&t("Login"), html! { input class="in" type="text" name="user" placeholder=(t("optional")) autocomplete="off"; }))
                             (field(&t("Password"), password("password", "")))
                         }
                     }
-                    div class="col" {
-                        (field(&t("Queue"), select("queue", &queues, &cur.to_string())))
+                    div class="out-grid panel" { (field(&t("Queue"), select("queue", &queues, &cur.to_string())))
                         (field(&t("Save all to"), html! {
                             div class="pathbox" id="p-folder" {
                                 input class="in" type="text" name="folder" placeholder=(t("automatic (by file type)")) autocomplete="off" spellcheck="false";

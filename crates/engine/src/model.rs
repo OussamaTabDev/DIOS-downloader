@@ -16,6 +16,7 @@ pub enum Status {
     Paused,
     Completed,
     Failed,
+    Missing,
 }
 
 impl Status {
@@ -31,6 +32,7 @@ impl Status {
             Status::Paused => "Paused",
             Status::Completed => "Complete",
             Status::Failed => "Error",
+            Status::Missing => "Missing",
         }
     }
 }

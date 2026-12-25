@@ -84,8 +84,21 @@ pub fn id_of(p: &HashMap<String, String>) -> Option<DownloadId> {
     p.get("id").and_then(|s| s.parse().ok())
 }
 
-/// A question with two buttons.
+/// A checkbox shown inside the dialog: id, label and initial state.
+pub struct Check<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub on: bool,
+}
+
+/// A question with two buttons, optionally with one checkbox.
 pub fn confirm(id: &str, title: &str, text: &str, ok: &str, post: &str, vals: serde_json::Value) -> Markup {
+    confirm_check(id, title, text, ok, post, vals, None)
+}
+
+/// A question with two buttons and one optional checkbox. The checkbox state
+/// is added to hx-vals at click time by `deleteVals` (see index.js).
+pub fn confirm_check(id: &str, title: &str, text: &str, ok: &str, post: &str, vals: serde_json::Value, check: Option<Check>) -> Markup {
     dialog(
         id,
         title,
@@ -95,6 +108,12 @@ pub fn confirm(id: &str, title: &str, text: &str, ok: &str, post: &str, vals: se
             div class="dlg-body ask" {
                 span class="ask-i" { (icon("help")) }
                 div class="ask-t" { @for l in text.lines() { @if l.is_empty() { br; } @else { p { (l) } } } }
+                @if let Some(ck) = check {
+                    label class="dlg-check" {
+                        input type="checkbox" id=(ck.id) checked[ck.on];
+                        (ck.label)
+                    }
+                }
             }
             (footer(html! {
                 button type="button" class="btn primary" autofocus hx-post=(post) hx-vals=(vals.to_string()) hx-swap="none" { (ok) }
@@ -359,7 +378,7 @@ pub fn set_clipboard(text: String) {
 }
 
 fn completed_file_missing(status: Status, path: &std::path::Path) -> bool {
-    status == Status::Completed && matches!(path.try_exists(), Ok(false))
+    matches!(status, Status::Completed | Status::Missing) && matches!(path.try_exists(), Ok(false))
 }
 
 fn missing_completed(app: &App) -> Vec<DownloadId> {
@@ -416,7 +435,7 @@ async fn act(State(app): State<Shared>, Path(name): Path<String>, Form(p): Param
                 return done(&app);
             }
             let text = tf(
-                "Remove these {} finished downloads with missing files from the list?\n\nOnly the list entries are removed. No files are deleted.",
+                "Remove these {} finished downloads with missing files from the list?\nNo files are deleted.",
                 &[&ids.len()],
             );
             let csv = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
@@ -434,13 +453,19 @@ async fn act(State(app): State<Shared>, Path(name): Path<String>, Form(p): Param
             if n == 0 {
                 return done(&app);
             }
-            return modal(confirm(
+            let check = Check {
+                id: "c-del-files",
+                label: &t("Also delete the file(s) from the PC"),
+                on: app.mgr.settings().remove_files_on_delete,
+            };
+            return modal(confirm_check(
                 "c-deldone",
                 &t("Delete all completed"),
-                &tf("Remove the {} finished downloads from the download list?\n\nOnly the list entries are removed: the downloaded files stay on your computer.", &[&n]),
+                &tf("Remove the {} finished downloads from the download list?", &[&n]),
                 &t("OK"),
                 "/do/deletedone",
                 serde_json::json!({}),
+                Some(check),
             ));
         }
         "copy" => {
@@ -470,7 +495,7 @@ async fn act(State(app): State<Shared>, Path(name): Path<String>, Form(p): Param
             let Some(v) = app.mgr.get(id) else { return done(&app) };
             if app.mgr.peek(|s| s.double_click) == 1 {
                 return one(&app, id, "properties");
-            } else if v.status == Status::Completed {
+            } else if matches!(v.status, Status::Completed | Status::Missing) {
                 let _ = open::that(&v.save_path);
             } else {
                 super::progress::open(&app, id);
@@ -573,12 +598,13 @@ fn delete_dialog(app: &App, ids: &[DownloadId]) -> Response {
         return done(app);
     }
     let csv = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let remove_files = app.mgr.settings().remove_files_on_delete;
     let (title, text) = if ids.len() == 1 {
         let Some(v) = app.mgr.get(ids[0]) else { return done(app) };
         if v.status == Status::Completed {
             (
                 t("Delete download"),
-                tf("Remove “{}” from the download list?\n\nOnly the list entry is removed: the file stays on your computer.", &[&v.file_name]),
+                tf("Remove “{}” from the download list?", &[&v.file_name]),
             )
         } else {
             (
@@ -589,10 +615,15 @@ fn delete_dialog(app: &App, ids: &[DownloadId]) -> Response {
     } else {
         (
             t("Delete downloads"),
-            tf("Remove these {} downloads from the download list?\n\nOnly the list entries are removed: the downloaded files stay on your computer.\n(Parts of unfinished downloads are cleaned up.)", &[&ids.len()]),
+            tf("Remove these {} downloads from the download list?\n(Parts of unfinished downloads are cleaned up.)", &[&ids.len()]),
         )
     };
-    modal(confirm("c-delete", &title, &text, &t("OK"), "/do/delete", serde_json::json!({ "ids": csv })))
+    let check = Check {
+        id: "c-del-files",
+        label: &t("Also delete the file(s) from the PC"),
+        on: remove_files,
+    };
+    modal(confirm_check("c-delete", &title, &text, &t("OK"), "/do/delete", serde_json::json!({ "ids": csv }), Some(check)))
 }
 
 fn ids_of(p: &HashMap<String, String>) -> Vec<DownloadId> {
@@ -604,9 +635,14 @@ async fn do_it(State(app): State<Shared>, Path(name): Path<String>, Form(p): Par
     let ids = ids_of(&p);
     match name.as_str() {
         "delete" => {
+            let del_file = flag(&p, "remove_files");
             match ids.len() {
                 0 => {}
-                1 => app.mgr.remove(ids[0], false),
+                1 => app.mgr.remove(ids[0], del_file),
+                _ if del_file => {
+                    // deleting the files too: one call per download (remove_many keeps the files)
+                    ids.iter().for_each(|&i| app.mgr.remove(i, true));
+                }
                 _ => app.mgr.remove_many(&ids),
             }
             let mut ui = app.ui();
@@ -622,7 +658,19 @@ async fn do_it(State(app): State<Shared>, Path(name): Path<String>, Form(p): Par
             return closing(&app, "c-restart");
         }
         "deletedone" => {
-            app.mgr.remove_completed();
+            let del_file = flag(&p, "remove_files");
+            if del_file {
+                let done: Vec<DownloadId> = app
+                    .mgr
+                    .snapshot()
+                    .iter()
+                    .filter(|v| matches!(v.status, Status::Completed | Status::Missing))
+                    .map(|v| v.id)
+                    .collect();
+                done.iter().for_each(|&i| app.mgr.remove(i, true));
+            } else {
+                app.mgr.remove_completed();
+            }
             return closing(&app, "c-deldone");
         }
         "cleanmissing" => {

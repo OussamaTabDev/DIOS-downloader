@@ -17,6 +17,7 @@ pub fn state_of(s: Status) -> i32 {
         Status::Paused => 2,
         Status::Completed => 3,
         Status::Failed => 4,
+        Status::Missing => 5,
     }
 }
 
@@ -73,14 +74,14 @@ pub fn in_view(v: &DownloadView, view: &str) -> bool {
     match view {
         "all" => true,
         "unfinished" => v.status != Status::Completed,
-        "finished" => v.status == Status::Completed,
+        "finished" => matches!(v.status, Status::Completed | Status::Missing),
         other => {
             if let Some(c) = other.strip_prefix("cat:") {
                 v.category == c
             } else if let Some(c) = other.strip_prefix("unf:") {
                 v.category == c && v.status != Status::Completed
             } else if let Some(c) = other.strip_prefix("fin:") {
-                v.category == c && v.status == Status::Completed
+                v.category == c && matches!(v.status, Status::Completed | Status::Missing)
             } else if let Some(q) = other.strip_prefix("queue:") {
                 v.queue.map(|x| x.to_string()).as_deref() == Some(q)
             } else {
@@ -233,7 +234,7 @@ pub fn row(v: &DownloadView, cols: &[(String, u32)], sel: bool, focus: bool) -> 
                             span class="quick" {
                                 @match v.status {
                                     Status::Downloading | Status::Connecting | Status::Queued | Status::Assembling => { button type="button" class="rq" data-act="/act/stop" title=(t("Pause download")) aria-label=(t("Pause download")) { (icon("pause")) } }
-                                    Status::Paused | Status::Failed => { button type="button" class="rq" data-act="/act/resume" title=(t("Download now")) aria-label=(t("Download now")) { (icon("play")) } }
+                                    Status::Paused | Status::Failed | Status::Missing => { button type="button" class="rq" data-act="/act/resume" title=(t("Download again")) aria-label=(t("Download again")) { (icon("play")) } }
                                     Status::Completed => { button type="button" class="rq" data-act="/act/open" title=(t("Open")) aria-label=(t("Open")) { (icon("open")) } }
                                 }
                                 button type="button" class="rq" data-act="/act/folder" title=(t("Open folder")) aria-label=(t("Open folder")) { (icon("folder")) }
@@ -244,7 +245,7 @@ pub fn row(v: &DownloadView, cols: &[(String, u32)], sel: bool, focus: bool) -> 
                     "size" => { div class="c c-r" role="gridcell" { (size) } }
                     "status" => {
                         div class={"c c-status s" (st)} role="gridcell" {
-                            @if matches!(v.status, Status::Failed) { span class="dot" {} }
+                            @if matches!(v.status, Status::Failed | Status::Missing) { span class="dot" {} }
                             @if matches!(v.status, Status::Completed) {
                                 span class="status-pill complete" { (icon("check")) (t("Complete")) }
                             } @else {
@@ -438,10 +439,10 @@ pub fn sidebar(snap: &Snap) -> Markup {
                         (item(format!("unf:{name}"), kind_of_category(name), t(name), cat_n(name, &|v| v.status != Status::Completed), "sub", None))
                     }
                 }
-                (head("fin", "finished", "check", t("Finished"), all.iter().filter(|v| v.status == Status::Completed).count(), snap.open[2]))
+                (head("fin", "finished", "check", t("Finished"), all.iter().filter(|v| matches!(v.status, Status::Completed | Status::Missing)).count(), snap.open[2]))
                 @if snap.open[2] {
                     @for name in &names {
-                        (item(format!("fin:{name}"), kind_of_category(name), t(name), cat_n(name, &|v| v.status == Status::Completed), "sub", None))
+                        (item(format!("fin:{name}"), kind_of_category(name), t(name), cat_n(name, &|v| matches!(v.status, Status::Completed | Status::Missing)), "sub", None))
                     }
                 }
             }
@@ -740,17 +741,6 @@ pub fn document(app: &App) -> Markup {
                             button type="button" class="mt" role="menuitem" data-menu=(k) aria-haspopup="true" aria-expanded="false" hx-get=(format!("/menu/{k}")) hx-target="#menu-drop" hx-swap="innerHTML" { (t(label)) }
                         }
                         span class="mb-sp" {}
-                        // button type="button" class="category-toggle" id="category-toggle" aria-controls="sidebar" aria-expanded="false" title=(t("Show categories")) {
-                        //     (icon("list")) span { (t("Categories")) }
-                        // }
-                        // div class="searchbox" {
-                        //     (icon("search"))
-                        //     input id="q" type="search" name="q" value=(snap.search) placeholder=(t("Search downloads…")) autocomplete="off" spellcheck="false"
-                        //         hx-post="/search" hx-trigger="input changed delay:120ms, search" hx-swap="none" aria-label=(t("Search downloads…"));
-                        // }
-                        // @if app.mgr.peek(|s| s.close_to_tray) {
-                        //     button type="button" class="tb hidebtn" hx-post="/act/hide" hx-swap="none" title=(t("Hide to tray")) { (icon("min")) span class="tl" { (t("Hide")) } }
-                        // }
                     }
                     div id="toolbar" class="toolbar" { (toolbar(&snap)) }
                     div class="main" {

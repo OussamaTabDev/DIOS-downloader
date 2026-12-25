@@ -769,7 +769,7 @@ impl Manager {
     pub fn move_file(&self, id: DownloadId, new_path: &Path) -> anyhow::Result<()> {
         let mut inner = self.inner.lock().unwrap();
         let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download not found"))?;
-        if e.rec.status != Status::Completed {
+        if !matches!(e.rec.status, Status::Completed | Status::Missing) {
             anyhow::bail!("only finished downloads can be moved");
         }
         if e.rec.kind == DownloadKind::Torrent {
@@ -848,7 +848,7 @@ impl Manager {
         let mut inner = self.inner.lock().unwrap();
         let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download not found"))?;
         if let Some(u) = d.url.filter(|u| !u.trim().is_empty() && *u != e.rec.url) {
-            if e.rec.status == Status::Completed {
+            if matches!(e.rec.status, Status::Completed | Status::Missing) {
                 anyhow::bail!("the address of a finished download can't be changed");
             }
             // a torrent's magnet / .torrent file is not editable
@@ -872,10 +872,9 @@ impl Manager {
         if e.task.is_some() {
             anyhow::bail!("stop the download first");
         }
-        if e.rec.status == Status::Completed {
+        if matches!(e.rec.status, Status::Completed | Status::Missing) {
             anyhow::bail!("use Move / Rename for finished files");
-        }
-        if e.rec.kind == DownloadKind::Torrent {
+        }if e.rec.kind == DownloadKind::Torrent {
             anyhow::bail!("choose the folder in the torrent's Properties window instead");
         }
         let old = e.rec.clone();
@@ -912,7 +911,7 @@ impl Manager {
             if auth.is_some() || e.rec.headers.auth.is_some() {
                 e.rec.headers.auth = auth.filter(|(u, _)| !u.trim().is_empty());
             }
-            let done = e.rec.status == Status::Completed;
+            let done = matches!(e.rec.status, Status::Completed | Status::Missing);
             if !done {
                 let name = filename::sanitize(name);
                 if dir != e.rec.save_dir || name != e.rec.file_name {
@@ -1034,9 +1033,13 @@ impl Manager {
     pub fn remove_completed(&self) {
         let gone: Vec<DownloadRecord> = {
             let mut inner = self.inner.lock().unwrap();
-            let gone: Vec<DownloadRecord> =
-                inner.entries.values().filter(|e| e.rec.status == Status::Completed).map(|e| e.rec.clone()).collect();
-            inner.entries.retain(|_, e| e.rec.status != Status::Completed);
+            let gone: Vec<DownloadRecord> = inner
+                .entries
+                .values()
+                .filter(|e| matches!(e.rec.status, Status::Completed | Status::Missing))
+                .map(|e| e.rec.clone())
+                .collect();
+            inner.entries.retain(|_, e| !matches!(e.rec.status, Status::Completed | Status::Missing));
             inner.dirty = true;
             gone
         };

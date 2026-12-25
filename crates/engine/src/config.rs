@@ -238,6 +238,9 @@ pub struct Settings {
     pub user_agent: String,
     pub clipboard_monitor: bool,
     pub show_complete_dialog: bool,
+    /// Delete the downloaded file from the PC when the download is removed
+    /// from the list (false = keep the file, only remove the list entry)
+    pub remove_files_on_delete: bool,
     pub browser_port: u16,
     /// A connection only splits a part when both halves are at least this big
     pub min_split_kb: u64,
@@ -376,6 +379,7 @@ impl Default for Settings {
             user_agent: DEFAULT_USER_AGENT.into(),
             clipboard_monitor: true,
             show_complete_dialog: true,
+            remove_files_on_delete: false,
             browser_port: DEFAULT_PORT,
             min_split_kb: 256,
             schedule: Schedule::default(),

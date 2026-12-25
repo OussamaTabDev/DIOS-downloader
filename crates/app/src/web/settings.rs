@@ -197,7 +197,6 @@ fn form_markup(app: &App, s: &Settings, tab: &str) -> Markup {
                             div { button type="button" class="btn" hx-get="/dlg/browsers" hx-target="#modal-host" hx-swap="beforeend" { (icon("puzzle")) (t("Add Batiie to my browser…")) } }
                             (field(&t("Hold this key to let the browser download by itself"), select("skip_key", &keys(), KEYS[key_index(&s.skip_key)])))
                             (field(&t("Hold this key to force Batiie to take a link"), select("force_key", &keys(), KEYS[key_index(&s.force_key)])))
-                            (field(&t("Browser extension port"), number("port", s.browser_port, 1024, 65535)))
                         }))
                     }))
                     // ---- File types

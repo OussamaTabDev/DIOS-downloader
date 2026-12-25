@@ -132,10 +132,7 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
         Status::Failed => t("Error"),
         other => t(other.label()),
     };
-    let id = v.id;
-    let hist: Vec<f32> = app.speed_hist.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|h| h.iter().copied().collect()).unwrap_or_default();
     let speed = if v.speed > 0.0 { format!("{}/s", fmt_size(v.speed as u64)) } else { "—".into() };
-    let average = average_speed(hist.iter().copied()).map(|speed| format!("{}/s", fmt_size(speed as u64))).unwrap_or_else(|| "—".into());
     let base = v.segments.iter().filter(|s| s.2 != u64::MAX).map(|s| s.2).max().unwrap_or(0);
     let known_size = v.total_size.is_some() || v.parts_total > 0 || v.status == Status::Completed;
     let running = v.status.is_running() || v.status == Status::Queued;
@@ -145,48 +142,45 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
         None => fmt_size(v.downloaded),
     };
     html! {
-        div class="pw-top" {
-            span class={"pw-ico k-" (kind_for(&v.file_name))} { (icon(super::page::file_icon(kind_for(&v.file_name)))) }
-            div class="pw-name" { div class="big-name" title=(v.file_name) { (v.file_name) } div class="muted ell sel-text" title=(v.url) { (v.url) } }
-            button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("copy")) }
-            @if known_size { (ring(pct as f64, st)) }
-        }
-        dl class="stats tight download-stats" {
-            dt { (t("Status")) }
-            dd class={"pw-st s" (st)} { (status) }
-
-            dt { (t("File size")) }
-            dd { (v.total_size.map(fmt_size).unwrap_or_else(|| t("Unknown size"))) }
-
-            dt { (t("Downloaded")) }
-            dd { (done_txt) }
-
-            dt { (t("Transfer rate")) }
-            dd { (speed) }
-
-            dt { (t("Average speed")) }
-            dd { (average) }
-
-            dt { (t("Time left")) }
-            dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) }
-
-            dt { (t("Resume capability")) }
-            dd class=(if v.resumable { "ok-t" } else { "warn-t" }) {
-                (t(if v.resumable { "Yes" } else { "No" }))
+        div class="pw-hero" {
+            @if known_size {
+                (ring(pct as f64, st))
+            } @else {
+                span class={"pw-ico k-" (kind_for(&v.file_name))} { (icon(super::page::file_icon(kind_for(&v.file_name)))) }
             }
-
-            dt { (t("Connections")) }
-            dd { (if v.status.is_running() { v.active_connections } else { 0 }) }
-
-            dt { (t("Saved as")) }
-            dd class="sel-text saved-path"
-                title=(v.save_path.display()) {
-                (v.save_path.display())
+            div class="pw-name" {
+                div class="big-name" title=(v.file_name) { (v.file_name) }
+                div class="muted ell sel-text" title=(v.url) { (v.url) }
+                div class="pw-line" {
+                    span class={"pw-pill s" (st)} { (status) }
+                    span class="pw-done" { (done_txt) }
+                }
             }
         }
-        div class={"bar bigbar s" (st)} role="progressbar" aria-label=(t("Downloaded")) aria-valuemin="0" aria-valuemax="100" aria-valuenow=[known_size.then(|| format!("{:.1}", pct * 100.0))] aria-valuetext=[(!known_size).then(|| t("Unknown size"))] {
-            i class=[(!known_size && running).then_some("indet")] style=[known_size.then(|| format!("width:{:.2}%", pct * 100.0))] {}
+        dl class="pw-metrics" {
+            div { dt { (t("Transfer rate")) } dd { (speed) } }
+            div { dt { (t("Time left")) } dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) } }
+            div { dt { (t("Resume capability")) } dd class=(if v.resumable { "ok-t" } else { "warn-t" }) { (t(if v.resumable { "Yes" } else { "No" })) } }
         }
+        // one track only: per connection when the parts are known, a plain bar otherwise
+        @if base > 0 {
+            div class="pw-track" {
+                div class={"segs s" (st)} role="progressbar" aria-label=(t("Start positions and download progress by connections")) aria-valuemin="0" aria-valuemax="100" aria-valuenow=[known_size.then(|| format!("{:.1}", pct * 100.0))] {
+                    @for (start, pos, end, act) in &v.segments {
+                        @if *end != u64::MAX {
+                            i class=[(*act && v.status.is_running() && pos < end).then_some("live")]
+                              style=(format!("inset-inline-start:{:.3}%;width:{:.3}%", *start as f64 / base as f64 * 100.0, pos.min(end).saturating_sub(*start) as f64 / base as f64 * 100.0)) {}
+                        }
+                    }
+                }
+                div class="muted" { (t("Start positions and download progress by connections")) }
+            }
+        } @else {
+            div class={"bar bigbar s" (st)} role="progressbar" aria-label=(t("Downloaded")) aria-valuemin="0" aria-valuemax="100" aria-valuenow=[known_size.then(|| format!("{:.1}", pct * 100.0))] aria-valuetext=[(!known_size).then(|| t("Unknown size"))] {
+                i class=[(!known_size && running).then_some("indet")] style=[known_size.then(|| format!("width:{:.2}%", pct * 100.0))] {}
+            }
+        }
+        @if let Some(e) = &v.error { @if v.status == Status::Failed { (msg_err(e)) } }
         div class="fld download-path" {
             span class="fld-l" { (t("Save As")) }
             div class="pathbox" {
@@ -194,27 +188,10 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
                 button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(v.save_path.display().to_string()) { (icon("copy")) }
             }
         }
-        @if let Some(e) = &v.error { @if v.status == Status::Failed { (msg_err(e)) } }
-        @if base > 0 {
-            div class="muted" { (t("Start positions and download progress by connections")) }
-            div class="segs" aria-label=(t("Connections")) {
-                @for (start, pos, end, act) in &v.segments {
-                    @if *end != u64::MAX {
-                        i class={@if *act && v.status.is_running() && pos < end { "live" }}
-                          style=(format!("inset-inline-start:{:.3}%;width:{:.3}%", *start as f64 / base as f64 * 100.0, pos.min(end).saturating_sub(*start) as f64 / base as f64 * 100.0)) {}
-                    }
-                }
-            }
-        }
         details id="pw-details" class="advanced download-details" open {
-            summary { (t("Show details >>")) }
-            div class="pw-chart" {
-                div class="pw-chart-h" { span class="muted" { (t("Transfer rate")) } b { (speed) } }
-                (speed_chart(&hist, true))
-            }
             @if !v.segments.is_empty() {
                 table class="connection-table" {
-                    caption { (t("Connections")) }
+                    // caption { (t("Connections")) }
                     thead { tr { th scope="col" { (t("N.")) } th scope="col" { (t("Downloaded")) } th scope="col" { (t("Info")) } } }
                     tbody {
                         @for (index, (start, pos, end, active)) in v.segments.iter().enumerate() {
@@ -246,7 +223,6 @@ fn progress_controls(v: &DownloadView, oob: bool) -> Markup {
             }
             button type="button" class="btn" hx-post=(format!("/w/progress/{id}/folder")) hx-swap="none" { (icon("folder")) (t("Open folder")) }
             span class="sp" {}
-            // button type="button" class="btn" hx-post=(format!("/w/progress/{id}/close")) hx-swap="none" title=(t("Hide")) { (icon("min")) (t("Hide")) }
             button type="button" class=(if v.status == Status::Completed { "btn" } else { "btn danger" }) hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t(if v.status == Status::Completed { "Close" } else { "Stop" })) { (icon(if v.status == Status::Completed { "close" } else { "stop" })) (t(if v.status == Status::Completed { "Close" } else { "Stop" })) }
         }
     }
@@ -359,35 +335,32 @@ async fn complete_dialog(State(app): State<Shared>, Path(id): Path<DownloadId>) 
         html! {
             form class="done" hx-post=(format!("/dlg/complete/{id}/preference")) hx-trigger="change" hx-swap="none" {
                 div class="dlg-body done-body" {
-                    div class="row-flex" {
-                        (icon(if exists { "check" } else { "warn" }))
-                        span { (t(if exists { "The file was downloaded successfully" } else { "The file is not there any more" })) }
-                    }
-                    div class="filecard" {
-                        span class={"ai-icon big k-" (kind)} { (icon(super::page::file_icon(kind))) @if !ext.is_empty() { b { (ext) } } }
-                        div class="fc-t" {
-                            div class="big-name" title=(v.file_name) { (v.file_name) }
-                            div class="muted" { (fmt_size(v.total_size.unwrap_or(v.downloaded))) }
+                    div class="done-hero" {
+                        span class={"done-art k-" (kind)} {
+                            (icon(super::page::file_icon(kind)))
+                            @if exists {
+                                span class="done-tick" aria-hidden="true" { svg viewBox="0 0 24 24" { path d="M5 12.5l4.5 4.5L19 7.5" {} } }
+                            }
+                        }
+                        div class="big-name" title=(v.file_name) { (v.file_name) }
+                        div class="done-meta" {
+                            @if !ext.is_empty() { span class="badge" { (ext) } }
+                            span class="muted" { (fmt_size(v.total_size.unwrap_or(v.downloaded))) }
                         }
                     }
-                    div class="fld top" {
+                    div class="done-path" {
                         label class="fld-l" for="done-path" { (t("Saved as")) }
                         div class="pathbox" {
                             textarea class="in sel-text" id="done-path" rows="2" readonly { (path) }
-                            button type="button" class="btn icon" data-copy=(path) title=(t("Copy file path")) aria-label=(t("Copy file path")) { (icon("copy")) }
+                            button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(path) { (icon("copy")) }
                         }
-                    }
-                    div class="fld top" {
-                        label class="fld-l" for="done-url" { (t("Address")) }
-                        textarea class="in sel-text" id="done-url" rows="2" readonly { (v.url) }
                     }
                     (check("dont", &t("Don't show this again"), !app.mgr.peek(|s| s.show_complete_dialog)))
                 }
                 (footer(html! {
                     button type="button" class="btn primary" autofocus disabled[!exists] hx-post=(format!("/dlg/complete/{id}/open")) hx-include="closest form" hx-swap="none" { (icon("open")) (t("Open")) }
-                    button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/folder")) hx-include="closest form" hx-swap="none" { (icon("folder")) (t("Open folder")) }
                     button type="button" class="btn" disabled[!v.save_path.is_file()] hx-post=(format!("/dlg/complete/{id}/openwith")) hx-include="closest form" hx-swap="none" { (icon("app")) (t("Open with…")) }
-                    button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("link")) }
+                    button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/folder")) hx-include="closest form" hx-swap="none" { (icon("folder")) (t("Open folder")) }
                     span class="sp" {}
                     button type="button" class="btn" hx-post=(format!("/dlg/complete/{id}/close")) hx-include="closest form" hx-swap="none" { (icon("close")) (t("Close")) }
                 }))
@@ -396,16 +369,6 @@ async fn complete_dialog(State(app): State<Shared>, Path(id): Path<DownloadId>) 
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::average_speed;
-
-    #[test]
-    fn average_speed_uses_recent_samples_and_handles_no_history() {
-        assert_eq!(average_speed(std::iter::empty()), None);
-        assert_eq!(average_speed([1024.0, 2048.0].into_iter()), Some(1536.0));
-    }
-}
 async fn complete_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId, String)>, Form(p): Params) -> Response {
     if op == "preference" {
         let mut s = app.mgr.settings();
@@ -476,9 +439,14 @@ fn countdown_body(app: &App, oob: bool) -> Markup {
     };
     html! {
         div id="cd-body" class="dlg-body" hx-swap-oob=[oob.then_some("true")] hx-get=[(!oob).then_some("/dlg/countdown?live=1")] hx-trigger=[(!oob).then_some("every 1s")] hx-swap=[(!oob).then_some("outerHTML")] {
-            p style="margin:0;text-align:center" { (tf("Batiie will {} in", &[&t(text)])) }
-            div class="cd-big" { (left.max(0)) }
-            div class="bar bigbar s1" { i style=(format!("width:{:.1}%", (left.max(0) as f32 / COUNTDOWN as f32) * 100.0)) {} }
+            p class="cd-text" { (tf("Batiie will {} in", &[&t(text)])) }
+            div class="cd-ring" {
+                svg viewBox="0 0 120 120" aria-hidden="true" {
+                    circle class="trk" cx="60" cy="60" r="54" {}
+                    circle class="val" cx="60" cy="60" r="54" stroke-dasharray="339.29" stroke-dashoffset=(format!("{:.2}", 339.29 * (1.0 - left.clamp(0, COUNTDOWN) as f32 / COUNTDOWN as f32))) {}
+                }
+                div class="cd-big" { (left.max(0)) }
+            }
         }
     }
 }
@@ -517,4 +485,15 @@ async fn countdown_op(State(app): State<Shared>, Path(op): Path<String>) -> Resp
         }
     }
     actions::closing(&app, "d-countdown")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::average_speed;
+
+    #[test]
+    fn average_speed_uses_recent_samples_and_handles_no_history() {
+        assert_eq!(average_speed(std::iter::empty()), None);
+        assert_eq!(average_speed([1024.0, 2048.0].into_iter()), Some(1536.0));
+    }
 }

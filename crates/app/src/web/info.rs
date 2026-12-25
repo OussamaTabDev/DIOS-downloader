@@ -66,7 +66,7 @@ async fn open_url(State(app): State<Shared>, Form(p): Params) -> Response {
 
 pub fn properties_dialog(app: &App, id: DownloadId) -> Response {
     let Some(v) = app.mgr.get(id) else { return done(app) };
-    let done_ = v.status == Status::Completed;
+    let done_ = matches!(v.status, Status::Completed | Status::Missing);
     let ext = filename::extension(&v.file_name).to_uppercase();
     let type_text = if ext.is_empty() { t(&v.category) } else { tf("{} file  ·  {}", &[&ext, &t(&v.category)]) };
     let status = match v.status {
@@ -80,6 +80,7 @@ pub fn properties_dialog(app: &App, id: DownloadId) -> Response {
     let result = match (&v.error, v.status) {
         (Some(e), _) => e.clone(),
         (None, Status::Completed) => t("The file was downloaded successfully"),
+        (None, Status::Missing) => t("The file is not on the PC"),
         _ => String::new(),
     };
     let kind = kind_for(&v.file_name);
@@ -139,7 +140,7 @@ async fn props_save(State(app): State<Shared>, Path(id): Path<DownloadId>, Form(
     let msg = |text: String| html! { div id="pr-msg" hx-swap-oob="true" { (msg_err(&text)) } }.into_response();
     let auth = (flag(&p, "uselogin") && !get(&p, "user").is_empty()).then(|| (get(&p, "user"), p.get("password").cloned().unwrap_or_default()));
     let edit = DetailsEdit {
-        url: (v.status != Status::Completed).then(|| get(&p, "url")),
+        url: (!matches!(v.status, Status::Completed | Status::Missing)).then(|| get(&p, "url")),
         referer: Some(get(&p, "referer")),
         description: Some(get(&p, "description")),
         auth,
@@ -149,7 +150,7 @@ async fn props_save(State(app): State<Shared>, Path(id): Path<DownloadId>, Form(
     }
     let target = PathBuf::from(get(&p, "save_to"));
     if !target.as_os_str().is_empty() && target != v.save_path {
-        let result = if v.status == Status::Completed {
+        let result = if matches!(v.status, Status::Completed | Status::Missing) {
             app.mgr.move_file(id, &target)
         } else {
             let dir = target.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -637,8 +638,6 @@ async fn about_dialog() -> Response {
                     span class="muted" { "·" }
                     (link("https://www.facebook.com/ostabdev", "Facebook"))
                 }
-                // p class="muted" style="margin:14px 0 4px" { (t("Like Batiie? You can support its development:")) }
-                // a class="btn primary" href="#" data-ext="https://www.paypal.com/paypalme/ahmedezzat99" { (t("Support with PayPal")) }
             }
             (footer(html! { span class="sp" {} (btn_close(&t("Close"))) }))
         },
@@ -649,7 +648,7 @@ async fn about_dialog() -> Response {
 
 pub fn refresh_dialog(app: &App, id: DownloadId) -> Response {
     let Some(v) = app.mgr.get(id) else { return done(app) };
-    if v.status == Status::Completed {
+    if matches!(v.status, Status::Completed | Status::Missing) {
         return done(app);
     }
     app.mgr.pause(id);

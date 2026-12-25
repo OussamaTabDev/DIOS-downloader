@@ -590,6 +590,15 @@
     if (a) { e.preventDefault(); ajax('POST', '/act/openurl', { url: a.dataset.ext }); }
   });
 
+  // merge a dialog checkbox into the hx-vals of the dialog's OK button
+  // (used by the delete dialogs: "Also delete the file(s) from the PC")
+  document.body.addEventListener('htmx:configRequest', (e) => {
+    const btn = e.detail.elt; if (!btn || !btn.closest) return;
+    const d = btn.closest('dialog'); if (!d) return;
+    const ck = d.querySelector('.dlg-check input[type=checkbox]'); if (!ck) return;
+    e.detail.parameters.remove_files = ck.checked;
+  });
+
   // "Remove" next to a picture box: empty it and tell htmx it changed
   document.addEventListener('click', (e) => {
     const c = e.target.closest('[data-clear]'); if (!c) return;

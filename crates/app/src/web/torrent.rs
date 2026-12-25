@@ -235,8 +235,8 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
                 input type="hidden" id="tor-source-rev" name="source_rev" value="0";
                 div class="dlg-body modes tor-body" {
                     section class="grp tor-source" {
-                        legend { (t("Torrent file")) }
-                        div class="tor-source-tabs" {
+                        
+                        div class="tor-source-tabs seg" {
                             label class="chk tor-choice" { input type="radio" name="mode" value="0" checked[mode == "0"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Torrent file")) } }
                             label class="chk tor-choice" { input type="radio" name="mode" value="1" checked[mode == "1"] hx-post="/dlg/torrent/resolve" hx-trigger="change" hx-include="#tor-form" hx-target="#tor-info" hx-swap="outerHTML"; span class="box" { (icon("check")) } span class="chk-l" { (t("Magnet link")) } }
                         }
@@ -265,7 +265,7 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
                         }
                     }
                     section class="grp tor-optional" {
-                        legend { (t("Queue")) }
+                        
                         div class="row-flex" {
                             (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
                             (field(&t("Description"), html! { input class="in" type="text" name="description" placeholder=(t("optional note")) autocomplete="off"; }))
@@ -446,24 +446,29 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
     let id = v.id;
     let running = v.status.is_running() || v.status == Status::Queued;
     html! {
-        div class="pg-top" {
-            span class="fi big k-torrent" { (icon("torrent")) }
-            div class="pg-name" { div class="big-name" title=(v.file_name) { (v.file_name) } div class="muted ell sel-text" title=(v.url) { (v.url) } }
+        div class="pw-hero" {
+            (super::progress::ring(pct as f64, st))
+            div class="pg-name" {
+                div class="big-name" title=(v.file_name) { (v.file_name) }
+                div class="muted ell sel-text" title=(v.url) { (v.url) }
+                div class="pw-line" {
+                    span class={"pw-pill s" (st)} { (status) }
+                    span class="pw-done" { (fmt_size(v.downloaded)) " / " (fmt_size(v.torrent.as_ref().map(|t| t.total_size).unwrap_or(0))) }
+                }
+            }
             button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy=(v.url) { (icon("copy")) }
-            div class="pg-pct" { (format!("{:.0}%", pct * 100.0)) }
         }
         div class={"bar bigbar s" (st)} { i style=(format!("width:{:.2}%", pct * 100.0)) {} }
-        dl class="stats" {
-            dt { (t("Status")) } dd class={"s" (st)} { (status) }
-            dt { (t("File size")) } dd { (fmt_size(v.torrent.as_ref().map(|t| t.total_size).unwrap_or(0))) }
-            dt { (t("Downloaded")) } dd { (format!("{} ({:.1} %)", fmt_size(v.downloaded), pct * 100.0)) }
-            dt { (t("Saved as")) } dd class="sel-text" title=(v.save_path.display()) { (v.save_path.display()) }
-            dt { (t("Uploaded")) } dd { (fmt_size(v.uploaded)) }
-            dt { (t("Transfer rate")) } dd { (rate(v.speed)) }
+        dl class="pw-metrics four" {
+            div { dt { (t("Transfer rate")) } dd { (rate(v.speed)) } }
+            div { dt { (t("Upload rate")) } dd { (rate(v.up_speed)) } }
+            div { dt { (t("Time left")) } dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) } }
+            div { dt { (t("Uploaded")) } dd { (fmt_size(v.uploaded)) } }
+        }
+        dl class="stats tight" {
             dt { (t("Average speed")) } dd { (average) }
-            dt { (t("Upload rate")) } dd { (rate(v.up_speed)) }
-            dt { (t("Time left")) } dd { (v.eta_secs.map(fmt_duration).unwrap_or_else(|| "—".into())) }
             dt { (t("Peers")) } dd { (tf("{} connected  ·  {} seen", &[&v.peers, &v.seen])) }
+            dt { (t("Saved as")) } dd class="sel-text" title=(v.save_path.display()) { (v.save_path.display()) }
         }
         @if let Some(e) = &v.error { @if v.status == Status::Failed { (msg_err(e)) } }
         @if let Some(tor) = &v.torrent {
@@ -496,7 +501,6 @@ pub fn float_inner(app: &App, v: &DownloadView) -> Markup {
             button type="button" class="btn" hx-post=(format!("/dlg/torrent/{id}/folder")) hx-swap="none" { (icon("folder")) (t("Open folder")) }
             span class="sp" {}
             @if v.status != Status::Completed {
-                // button type="button" class="btn" hx-post=(format!("/dlg/torrent/{id}/hide")) hx-swap="none" title=(t("Hide")) { (icon("hide")) (t("Hide")) }
                 button type="button" class="btn danger" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t("Stop")) { (icon("stop")) (t("Stop")) }
             } @else {
                 button type="button" class="btn" hx-post=(format!("/w/progress/{id}/cancel")) hx-swap="none" title=(t("Close")) { (t("Close")) }

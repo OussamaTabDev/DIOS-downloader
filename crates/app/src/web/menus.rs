@@ -91,7 +91,6 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             (dlg_k(&t("Add URL"), "Ctrl+N", "/dlg/add"))
             (dlg(&t("Add Batch"), "/dlg/batch"))
             (dlg(&t("Add Torrent"), "/dlg/torrent"))
-            // (post_k(&t("Paste"), "Ctrl+V", "/act/paste"))
             (sep())
             (dlg(&t("Site grabber"), "/dlg/grabber"))
             (dlg(&t("Playlist"), "/dlg/playlist"))
@@ -99,7 +98,6 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             (dlg(&t("Export download list…"), "/dlg/export"))
             (dlg(&t("Import download list…"), "/dlg/import"))
             (sep())
-            // (post(&t("Hide to tray"), "/act/hide"))
             (post(&t("Exit"), "/act/exit"))
         },
         "file" => html! {
@@ -133,8 +131,6 @@ async fn menu(State(app): State<Shared>, Path(name): Path<String>) -> Response {
             html! {
                 (post(&t("Resume all"), "/act/resumeall"))
                 (post(&t("Stop all"), "/act/stopall"))
-                // (post(&t("Clean Missing"), "/act/cleanmissing"))
-                // (post(&t("Delete all completed"), "/act/deletedone"))
                 (sep())
                 (dlg(&t("Find…   Ctrl+F"), "/dlg/find"))
                 (post(&t("Find next   F3"), "/act/findnext"))
@@ -237,7 +233,7 @@ pub fn row_menu(app: &App, id: DownloadId, x: i32, y: i32) -> Markup {
             } @else { (disabled(&label)) }
         }
     };
-    let done = v.status == Status::Completed;
+    let done = matches!(v.status, Status::Completed | Status::Missing);
     let can_resume = matches!(v.status, Status::Paused | Status::Failed | Status::Queued) || many;
     let can_stop = v.status.is_running() || v.status == Status::Queued || many;
     let torrent = v.kind == DownloadKind::Torrent;

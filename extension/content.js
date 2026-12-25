@@ -634,7 +634,7 @@
     const list = itemsOf(b);
     const usable = list.filter((i) => !i.disabled).length;
     const mainBtn = b.root.getElementById("main");
-    b.root.getElementById("label").textContent = usable > 1 ? `Download this video (${usable})` : "Download this video";
+    b.root.getElementById("label").textContent = usable > 1 ? `Download this media` : "Download";
     mainBtn.setAttribute("aria-expanded", b.open ? "true" : "false");
 
     const box = b.root.getElementById("list");

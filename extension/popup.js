@@ -34,7 +34,7 @@ async function init() {
 
   const sizes = [...document.querySelectorAll("#sizes button")];
   const markSize = (value) => sizes.forEach((button) => button.classList.toggle("on", button.dataset.size === value));
-  chrome.storage.local.get({ bubbleSize: "normal" }, (opts) =>
+  chrome.storage.local.get({ bubbleSize: "small" }, (opts) =>
     markSize(["small", "normal", "large"].includes(opts.bubbleSize) ? opts.bubbleSize : "normal")
   );
   sizes.forEach((button) =>

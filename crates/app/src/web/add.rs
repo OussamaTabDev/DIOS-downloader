@@ -69,9 +69,6 @@ struct Session {
     shown: bool,
     can_browser: bool,
     warning: String,
-    use_login: bool,
-    user: String,
-    password: String,
 }
 
 /// A download waiting for the answer of the "Duplicate download link" window.
@@ -156,7 +153,6 @@ fn start_session(app: &App, o: AddOpen) {
         .unwrap_or_else(|| "download".into());
     let cat = s.category_of(&name, &o.url);
     let path = s.dir_for(&cat).join(&name).display().to_string();
-    let login = o.headers.auth.clone().or_else(|| s.login_for(&o.url));
     let warning = if !o.url.is_empty() && app.mgr.find_url(&o.url).is_some() {
         t("This address is already in the download list.")
     } else {
@@ -174,9 +170,6 @@ fn start_session(app: &App, o: AddOpen) {
         shown: false,
         can_browser: false,
         warning,
-        use_login: login.is_some(),
-        user: login.as_ref().map(|l| l.0.clone()).unwrap_or_default(),
-        password: login.map(|l| l.1).unwrap_or_default(),
         open: o.clone(),
     };
     // it already downloads while the window is open
@@ -238,7 +231,6 @@ fn saveas_box(path: &str, oob: bool) -> Markup {
     html! {
         div class="pathbox" id="p-saveas" hx-swap-oob=[oob.then_some("true")] {
             input class="in" type="text" name="saveas" value=(path) autocomplete="off" spellcheck="false";
-            button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy-from="#p-saveas input" { (icon("copy")) }
             button type="button" class="btn" title=(t("Browse…")) hx-post="/pick/save" hx-include="#p-saveas input" hx-target="#p-saveas input" hx-swap="outerHTML" hx-vals=r#"{"name":"saveas"}"# { (icon("folder")) }
         }
     }
@@ -277,7 +269,10 @@ fn info_panel(app: &App, sess: &mut Session, oob: bool) -> Markup {
                 if !sess.shown {
                     sess.shown = true;
                     sess.can_browser = false;
-                    if p.is_web_page() {
+                    // Don't show "web page" warning for YouTube URLs
+                    let is_youtube = url.to_ascii_lowercase().starts_with("https://www.youtube.com/")
+                        || url.to_ascii_lowercase().starts_with("https://youtu.be/");
+                    if p.is_web_page() && !is_youtube {
                         sess.warning = t("This address opens a web page, not a file. The link may have expired or need a login.");
                     }
                     sess.probe_url = url.clone();
@@ -345,8 +340,6 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
     if !is_busy(&app) {
         start_session(&app, AddOpen::url(String::new()));
     }
-    let s = app.mgr.settings();
-    let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
     let body = {
         let mut h = hub(&app);
         let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
@@ -359,31 +352,11 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                         span class="fld-l" id="add-url-label" { (t("URL")) }
                         div class="pathbox" {
                             input class="in" id="add-url" type="text" name="url" value=(sess.open.url) placeholder=(t("https://example.com/file")) autocomplete="off" spellcheck="false" data-noselect;
-                            button type="button" class="btn icon" title=(t("Copy address")) aria-label=(t("Copy address")) data-copy-from="#add-url" { (icon("copy")) }
-                            button type="button" class="btn" data-enter hx-post="/dlg/add/check" hx-include="#d-add form" hx-target="#add-info" hx-swap="outerHTML" { (icon("refresh")) (t("Check")) }
+                            button type="button" class="btn" data-enter hx-post="/dlg/add/check" hx-include="#d-add form" hx-target="#add-info" hx-swap="outerHTML" { (icon("refresh"))}
                         }
                     }
                     (panel)
-                    div class="addgrid" {
-                        (field(&t("Category"), category_select(sess)))
-                        (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
-                    }
                     (field(&t("Save As"), saveas_box(&sess.path, false)))
-                    label class="chk" { input type="checkbox" name="remember" value="1"; span class="box" { (icon("check")) } (remember_label(&sess.cat, false)) }
-                    (field(&t("Description"), html! { input class="in" type="text" name="description" placeholder=(t("optional note")) autocomplete="off"; }))
-                    details class="advanced" open[sess.use_login] {
-                        summary { (t("Advanced options")) }
-                        div class="addgrid" {
-                            (field(&t("Connections"), number("connections", s.connections(), 1, 64)))
-                        }
-                        div class="grp-lite" {
-                            label class="chk" { input type="checkbox" id="add-uselogin" name="uselogin" value="1" checked[sess.use_login]; span class="box" { (icon("check")) } span class="chk-l" { (t("Use authorization")) } }
-                            div class="addgrid" data-enable="#add-uselogin" {
-                                (field(&t("Login"), text("user", &sess.user)))
-                                (field(&t("Password"), password("password", &sess.password)))
-                            }
-                        }
-                    }
                 }
                 (footer(html! {
                     span class="sp" {}

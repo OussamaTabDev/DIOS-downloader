@@ -108,7 +108,7 @@ const SHOW_MAX: usize = 1500;
 fn list_markup(g: &GrabHub, oob: bool) -> Markup {
     let shown = visible(g);
     html! {
-        div id="grab-list" class="tbl" hx-swap-oob=[oob.then_some("true")] style="--tcols:26px 1.3fr 60px 2fr;height:260px" {
+        div id="grab-list" class="tbl" hx-swap-oob=[oob.then_some("true")] style="--tcols:26px 1.3fr 60px 2fr" {
             div class="tr th" { span {} span { (t("File name")) } span { (t("Type")) } span { (t("Address")) } }
             @for &i in shown.iter().take(SHOW_MAX) {
                 @let it = &g.all[i];
@@ -193,36 +193,33 @@ async fn open_dialog(State(app): State<Shared>, Query(q): Query<HashMap<String, 
     let body = html! {
         form id="grab-form" hx-post="/dlg/grabber/download" hx-swap="none" aria-label=(if links_mode { t("Download all links") } else { t("Site Grabber") }) {
             div class="dlg-body" {
-                @if !g.links_mode {
+                @if !g.links_mode { div class="panel" {
                     div class="fld" {
                         span class="fld-l" { (t("Start page")) }
                         div class="pathbox" {
                             input class="in" type="text" name="start_url" value=(g.start_url) placeholder=(t("https://example.com/gallery/")) autocomplete="off" spellcheck="false" data-noselect aria-label=(t("Start page"));
-                            button type="button" class="btn primary" data-enter hx-post="/dlg/grabber/explore" hx-include="#grab-form" hx-swap="none" {(icon("search"))}
-                            button type="button" class="btn" hx-post="/dlg/grabber/stop" hx-swap="none" { (icon("stop"))}
+                            button type="button" class="btn primary" title=(t("Explore")) aria-label=(t("Explore")) data-enter hx-post="/dlg/grabber/explore" hx-include="#grab-form" hx-swap="none" {(icon("search"))}
+                            button type="button" class="btn" hx-post="/dlg/grabber/stop" hx-swap="none" title=(t("Stop")) aria-label=(t("Stop")) { (icon("stop"))}
                         }
                     }
                     div class="row-flex" {
                         (field(&t("Get"), select("template", &templates, "0")))
                         input class="in" style="flex:1;min-width:160px" type="text" name="exts" placeholder=(t("jpg png mp4 (custom types)")) autocomplete="off" spellcheck="false";
                     }
-                    div class="row-flex" {
-                        (field(&t("Levels to explore"), number("depth", 2, 0, 10)))
+                    div class="crawl-grid" { (field(&t("Levels to explore"), number("depth", 2, 0, 10)))
                         (field(&t("Pages at the same time"), number("parallel", 4, 1, 10)))
                         (check("other_sites", &t("Also explore other sites"), false))
                         (check("no_parent", &t("Stay inside the start folder"), false))
                     }
-                    (status_markup(g, false))
+                    (status_markup(g, false)) }
                 }
-                div class="row-flex" {
-                    input class="in" style="flex:1" type="search" name="filter" value=(g.filter) placeholder=(t("Filter the list…")) autocomplete="off" hx-post="/dlg/grabber/list" hx-trigger="input changed delay:200ms, search" hx-include="#grab-form [name=filter],#grab-form [name=type_filter]" hx-swap="none";
+                div class="row-flex list-tools" { input class="in" style="flex:1" type="search" name="filter" value=(g.filter) placeholder=(t("Filter the list…")) autocomplete="off" hx-post="/dlg/grabber/list" hx-trigger="input changed delay:200ms, search" hx-include="#grab-form [name=filter],#grab-form [name=type_filter]" hx-swap="none";
                     (type_select)
                     button type="button" class="btn sm" hx-post="/dlg/grabber/checkall?on=1" hx-swap="none" { (t("Check all")) }
                     button type="button" class="btn sm" hx-post="/dlg/grabber/checkall?on=0" hx-swap="none" { (t("Uncheck all")) }
                 }
                 (list_markup(g, false))
-                div class="row-flex" {
-                    (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
+                div class="out-grid" { (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
                     (field(&t("Save all to"), html! {
                         div class="pathbox" id="p-gfolder" {
                             input class="in" type="text" name="folder" placeholder=(t("automatic (by file type)")) autocomplete="off" spellcheck="false";
