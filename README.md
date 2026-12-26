@@ -251,16 +251,16 @@ A release is created **only** when a push to `main` carries **`[release]`** in t
 
 ```bash
 # 1) bump the version once — every crate inherits it
-sed -i 's/^version = ".*"/version = "2.5.0"/' Cargo.toml
+sed -i 's/^version = ".*"/version = "2.6.0"/' Cargo.toml
 cargo check --workspace               # update Cargo.lock and check both crates
 
 # 2) commit and push; the word [release] is the trigger
 git add -A
-git commit -m "Batiie 2.5.0 [release]"
+git commit -m "Batiie 2.6.0 [release]"
 git push origin main
 ```
 
-The `publish` job creates release **`v2.5.0`** with:
+The `publish` job creates release **`v2.6.0`** with:
 
 ```
 Batiie-Setup.exe                Windows installer
@@ -383,6 +383,7 @@ Open an [issue](https://github.com/OussamaTabDev/DIOS-downloader/issues) with yo
 
 | Version | Date | Notes |
 |---|---|---|
+| **2.6.0** | 2026-12 | Delete dialog can also delete the downloaded files from the PC (remembered choice); completed downloads whose files are gone get a **Missing** status and can be downloaded again; dialog/window and browser-extension interface refinements |
 | **2.5.0** | 2026-12 | Updated desktop and browser-extension interfaces; theme-aware SVG branding for Dark and Black modes; release history preserved |
 | **2.0.0** | 2026-11 | Renamed **Batiaa → Batiie** (program, crates, installer, packages, add-on branding); everything else carried over unchanged |
 | **1.1.0** | 2026-10 | Renamed **Ezoo Download → Batiaa** with a new logo; redesigned, IDM-style interface; Linux packaging (`.deb`/`.rpm`/`.AppImage`/tar.gz); automated GitHub builds & signed releases; fresh update-signing key |
