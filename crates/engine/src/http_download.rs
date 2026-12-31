@@ -75,16 +75,23 @@ pub fn max_request_for(url: &str) -> Option<u64> {
     }
 }
 
+fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    let value = value.trim();
+    let value = value.strip_prefix("bytes ")?;
+    let (range, total) = value.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let end = end.trim().parse::<u64>().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse::<u64>().ok()?),
+    };
+    Some((start, end, total))
+}
+
 pub type SegTable = Arc<Mutex<Vec<Segment>>>;
 
-#[derive(Debug)]
-pub struct Cancelled;
-impl std::fmt::Display for Cancelled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cancelled")
-    }
-}
-impl std::error::Error for Cancelled {}
+pub use crate::cancel::Cancelled;
 
 pub async fn run(
     shared: Arc<Shared>,
@@ -108,12 +115,16 @@ pub async fn run(
         let mut table = segs.lock().unwrap();
         if segmented {
             let total = job.total_size.unwrap_or(0);
-            let fresh = table.is_empty() || file.metadata()?.len() == 0 && segments::downloaded(&table) > 0;
+            let file_len = file.metadata()?.len();
+            let inconsistent = !segments::valid_for_total(&table, total)
+                || table.iter().any(|s| s.pos > file_len);
+            let fresh = table.is_empty() || (file_len == 0 && segments::downloaded(&table) > 0) || inconsistent;
             if fresh {
                 *table = segments::plan(total, job.connections, job.min_split);
                 file.set_len(0)?;
             }
-            if file.metadata()?.len() != total {
+            let file_len = file.metadata()?.len();
+            if file_len != total {
                 make_sparse(&file);
                 file.set_len(total)?;
             }
@@ -215,6 +226,10 @@ impl Worker {
     /// the previous attempt stopped.
     async fn download_segment(&self, idx: usize) -> anyhow::Result<()> {
         let mut attempt = 0u32;
+        let mut total_failures = 0u32;
+        let mut progress_resets = 0u32;
+        let max_total_failures = self.job.retries.saturating_mul(40).max(60);
+        let max_progress_resets = self.job.retries.saturating_mul(10).max(20);
         loop {
             if self.cancel.is_cancelled() {
                 return Err(Cancelled.into());
@@ -233,15 +248,23 @@ impl Worker {
                 }
                 Err(e) => {
                     let after = self.segs.lock().unwrap()[idx].pos;
-                    if after > before {
+                    let made_progress = after > before;
+                    if made_progress {
                         attempt = 0; // it was making progress, don't give up yet
                     }
                     attempt += 1;
-                    if attempt > self.job.retries {
+                    total_failures += 1;
+                    if attempt > self.job.retries || total_failures > max_total_failures {
                         return Err(e);
                     }
                     if !self.segmented {
                         // can't resume without ranges: restart from zero
+                        if made_progress {
+                            progress_resets += 1;
+                            if progress_resets > max_progress_resets {
+                                return Err(anyhow!("too many retries after partial progress: {e:#}"));
+                            }
+                        }
                         let mut table = self.segs.lock().unwrap();
                         let s = &mut table[idx];
                         self.progress.bytes.fetch_sub(s.done(), Ordering::Relaxed);
@@ -280,6 +303,29 @@ impl Worker {
         if self.segmented {
             if status != StatusCode::PARTIAL_CONTENT {
                 bail!("server did not accept the byte range (HTTP {})", status.as_u16());
+            }
+            let cr = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range);
+            match cr {
+                Some((start, end_incl, total)) => {
+                    if start != pos {
+                        bail!("server returned wrong range start (expected {pos}, got {start})");
+                    }
+                    if end_incl < start || end_incl.saturating_add(1) > req_end {
+                        bail!("server returned range outside request");
+                    }
+                    if let Some(expected_total) = self.job.total_size {
+                        if let Some(actual) = total {
+                            if actual != expected_total {
+                                bail!("server reported different file size ({actual}, expected {expected_total})");
+                            }
+                        }
+                    }
+                }
+                None => bail!("server returned partial content without a valid Content-Range"),
             }
         } else if !status.is_success() {
             bail!("server answered HTTP {}", status.as_u16());

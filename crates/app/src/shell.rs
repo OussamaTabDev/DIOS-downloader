@@ -31,6 +31,20 @@ fn url(app: &App) -> String {
     )
 }
 
+#[cfg(windows)]
+fn pump_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
 /// No native window: the page lives in the browser, the tray (if any) still works.
 fn browser_loop(app: Arc<App>, rx: Receiver<ShellCmd>, tray: Option<tray::Tray>, start_hidden: bool) {
     use std::time::Duration;
@@ -39,17 +53,30 @@ fn browser_loop(app: Arc<App>, rx: Receiver<ShellCmd>, tray: Option<tray::Tray>,
     }
     let mut limiter = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(150)) {
-            Ok(ShellCmd::Show) => {
-                let _ = open::that(url(&app));
+        #[cfg(windows)]
+        pump_messages();
+        // drain pending commands without starving the Win32 message pump
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => match cmd {
+                    ShellCmd::Show => {
+                        app.ui().hidden = false;
+                        let _ = open::that(url(&app));
+                    }
+                    // no native windows here: pages that wanted one are opened in the browser
+                    ShellCmd::Open(spec) => {
+                        let _ = open::that(crate::web::windows::url(&app, &spec.path));
+                    }
+                    ShellCmd::Hide => {
+                        // browser fallback has no native window to hide
+                        app.ui().hidden = false;
+                    }
+                    ShellCmd::Quit => return,
+                    _ => {}
+                },
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
             }
-            // no native windows here: pages that wanted one are opened in the browser
-            Ok(ShellCmd::Open(spec)) if !spec.path.starts_with("/w/dlg/") => {
-                let _ = open::that(crate::web::windows::url(&app, &spec.path));
-            }
-            Ok(ShellCmd::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            Ok(_) => {}
-            Err(_) => {}
         }
         if let Some(t) = &tray {
             for a in t.poll() {
@@ -65,6 +92,7 @@ fn browser_loop(app: Arc<App>, rx: Receiver<ShellCmd>, tray: Option<tray::Tray>,
                 t.set_limiter(on);
             }
         }
+        std::thread::sleep(Duration::from_millis(30));
     }
 }
 
@@ -93,6 +121,8 @@ mod window {
         webview: WebView,
         /// which dialog shows in it now (the page's messages carry it)
         label: Arc<Mutex<Option<String>>>,
+        /// increments on each show/release so stale force-close timers are ignored
+        gen: Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl Slot {
@@ -192,8 +222,14 @@ mod window {
                     window.set_visible(true);
                     window.set_minimized(false);
                     window.set_focus();
+                    app.ui().hidden = false;
                 }
-                Event::UserEvent(ShellCmd::Hide) => window.set_visible(false),
+                Event::UserEvent(ShellCmd::Hide) => {
+                    if can_hide {
+                        window.set_visible(false);
+                        app.ui().hidden = true;
+                    }
+                }
                 Event::UserEvent(ShellCmd::Title(t)) => window.set_title(&t),
                 Event::UserEvent(ShellCmd::Quit) => *flow = ControlFlow::Exit,
                 Event::UserEvent(ShellCmd::Open(spec)) => {
@@ -217,8 +253,11 @@ mod window {
                         }
                     }
                 }
-                Event::UserEvent(ShellCmd::Close(label)) | Event::UserEvent(ShellCmd::ForceClose(label)) => {
+                Event::UserEvent(ShellCmd::Close(label)) => {
                     release(&slots, &app, &label);
+                }
+                Event::UserEvent(ShellCmd::ForceClose(label, gen)) => {
+                    release_if_current(&slots, &app, &label, gen);
                 }
                 Event::UserEvent(ShellCmd::Ipc(label, msg)) => {
                     if msg == "close" {
@@ -235,11 +274,12 @@ mod window {
                     // goes anyway
                     if let Some(s) = slots.iter().find(|s| s.window.id() == window_id) {
                         if let Some(label) = s.current() {
+                            let gen = s.gen.load(std::sync::atomic::Ordering::Relaxed);
                             let _ = s.webview.evaluate_script("window.batiieBeforeClose ? window.batiieBeforeClose() : window.ipc.postMessage('close')");
                             let p = proxy.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_millis(2500));
-                                let _ = p.send_event(ShellCmd::ForceClose(label));
+                                let _ = p.send_event(ShellCmd::ForceClose(label, gen));
                             });
                         } else {
                             s.window.set_visible(false);
@@ -345,11 +385,17 @@ mod window {
                 false
             });
         let webview = build_main_view(b, &window).ok()?;
-        Some(Slot { window, webview, label })
+        Some(Slot {
+            window,
+            webview,
+            label,
+            gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        })
     }
 
     /// Show a dialog in a ready window: its size, where it opens, above others or not.
     fn show_in(slot: &Slot, app: &Arc<App>, target: &EventLoopWindowTarget<ShellCmd>, spec: &WinSpec) {
+        slot.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut l) = slot.label.lock() {
             *l = Some(spec.label.clone());
         }
@@ -400,6 +446,7 @@ mod window {
     /// A dialog is done: its window is hidden and kept for the next one.
     fn release(slots: &[Slot], app: &Arc<App>, label: &str) {
         if let Some(s) = slots.iter().find(|s| s.current().as_deref() == Some(label)) {
+            s.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Ok(mut l) = s.label.lock() {
                 *l = None;
             }
@@ -407,6 +454,24 @@ mod window {
             s.window.set_always_on_top(false);
             let _ = s.webview.load_url("about:blank");
         }
+        crate::web::windows::forget(app, label);
+    }
+
+    /// Release only when the slot is still showing the same dialog generation.
+    fn release_if_current(slots: &[Slot], app: &Arc<App>, label: &str, expected_gen: u64) {
+        let Some(s) = slots.iter().find(|s| s.current().as_deref() == Some(label)) else {
+            return;
+        };
+        if s.gen.load(std::sync::atomic::Ordering::Relaxed) != expected_gen {
+            return;
+        }
+        s.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut l) = s.label.lock() {
+            *l = None;
+        }
+        s.window.set_visible(false);
+        s.window.set_always_on_top(false);
+        let _ = s.webview.load_url("about:blank");
         crate::web::windows::forget(app, label);
     }
 

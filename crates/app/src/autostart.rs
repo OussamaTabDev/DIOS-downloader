@@ -29,16 +29,19 @@ mod imp {
         exists(KEY, NAME)
     }
 
-    /// The program used to be "DIOS Downloader": its "start with Windows" entry becomes ours.
-    pub fn migrate_old_name() {
+    /// The program used to be "DIOS Downloader": remove its old "start with Windows" entry.
+    /// Returns `true` when the old entry existed (autostart was enabled under the old name).
+    pub fn migrate_old_name() -> bool {
         const OLD: &str = "DIOS Downloader";
         if exists(KEY, OLD) {
             let (key, old) = (wide(KEY), wide(OLD));
             // SAFETY: NUL-terminated wide strings
             unsafe {
-                RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), old.as_ptr());
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), old.as_ptr());
             }
-            set(true);
+            true
+        } else {
+            false
         }
     }
 
@@ -96,15 +99,17 @@ mod imp {
         false
     }
 
-    /// The program used to be "DIOS Downloader": its autostart file becomes ours.
-    pub fn migrate_old_name() {
+    /// The program used to be "DIOS Downloader": remove its old autostart file.
+    /// Returns `true` when the old entry existed (autostart was enabled under the old name).
+    pub fn migrate_old_name() -> bool {
         if let Some(dir) = desktop_path() {
             let old = dir.join("dios-downloader.desktop");
             if old.exists() {
                 let _ = fs::remove_file(old);
-                set(true);
+                return true;
             }
         }
+        false
     }
 
     pub fn set(enabled: bool) -> bool {

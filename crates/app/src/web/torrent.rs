@@ -51,19 +51,22 @@ pub struct TorrentHub {
     answer: Arc<Mutex<Answer>>,
 }
 
-fn hub(app: &App) -> std::sync::MutexGuard<'_, super::misc::MiscState> {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner())
+fn hub() -> std::sync::MutexGuard<'static, TorrentHub> {
+    static HUB: std::sync::OnceLock<std::sync::Mutex<TorrentHub>> = std::sync::OnceLock::new();
+    HUB.get_or_init(|| std::sync::Mutex::new(TorrentHub::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Open "Add torrent". `preset` comes from a .torrent opened with the app, a magnet link
 /// (menu, browser, command line) or the clipboard.
 pub fn open_add(app: &App, preset: Option<TorrentSource>) {
-    hub(app).torrent.preset = preset;
+    hub().preset = preset;
     app.open("/dlg/torrent");
 }
 
 /// A dropped .torrent file (the page sends its bytes): it is kept in the data folder.
-async fn upload(State(app): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+async fn upload(State(_app): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     if body.is_empty() || body.len() > 20_000_000 {
         return axum::http::StatusCode::BAD_REQUEST.into_response();
     }
@@ -80,11 +83,11 @@ async fn upload(State(app): State<Shared>, headers: HeaderMap, body: Bytes) -> R
     if std::fs::write(&path, &body).is_err() {
         return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    hub(&app).torrent.preset = Some(TorrentSource::Torrent(path));
+    hub().preset = Some(TorrentSource::Torrent(path));
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
-fn source_of(p: &std::collections::HashMap<String, String>) -> Option<TorrentSource> {
+fn parse_source(p: &std::collections::HashMap<String, String>, require_existing_file: bool) -> Option<TorrentSource> {
     match get(p, "mode").as_str() {
         "1" => {
             let m = get(p, "magnet");
@@ -102,30 +105,44 @@ fn source_of(p: &std::collections::HashMap<String, String>) -> Option<TorrentSou
         }
         _ => {
             let path = PathBuf::from(get(p, "torrent_path"));
-            path.is_file().then_some(TorrentSource::Torrent(path))
+            if path.as_os_str().is_empty() {
+                return None;
+            }
+            if require_existing_file && !path.is_file() {
+                return None;
+            }
+            Some(TorrentSource::Torrent(path))
         }
     }
 }
 
+fn source_of(p: &std::collections::HashMap<String, String>) -> Option<TorrentSource> {
+    parse_source(p, true)
+}
+
+fn source_identity(p: &std::collections::HashMap<String, String>) -> Option<TorrentSource> {
+    parse_source(p, false)
+}
+
 /// Invalidate an in-flight lookup. Preview only reads metadata; it never manages a
 /// torrent or writes payload files before the person chooses Start / Later.
-fn drop_pending(app: &App) {
-    let mut h = hub(app);
-    h.torrent.seq = h.torrent.seq.wrapping_add(1);
-    h.torrent.resolving = false;
-    h.torrent.error = None;
-    h.torrent.pending = None;
-    h.torrent.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+fn drop_pending() {
+    let mut h = hub();
+    h.seq = h.seq.wrapping_add(1);
+    h.resolving = false;
+    h.error = None;
+    h.pending = None;
+    h.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 /// Read torrent metadata in the background without creating payload files.
 fn start_resolve(app: &App, source: TorrentSource) {
-    drop_pending(app);
+    drop_pending();
     let (seq, answer) = {
-        let mut h = hub(app);
-        h.torrent.seq = h.torrent.seq.wrapping_add(1);
-        h.torrent.resolving = true;
-        (h.torrent.seq, h.torrent.answer.clone())
+        let mut h = hub();
+        h.seq = h.seq.wrapping_add(1);
+        h.resolving = true;
+        (h.seq, h.answer.clone())
     };
     let engine = app.mgr.torrent_engine();
     let settings = app.mgr.settings();
@@ -140,22 +157,22 @@ fn start_resolve(app: &App, source: TorrentSource) {
 }
 
 /// Take the answer of the check, if it is the newest one.
-fn take_answer(app: &App) {
-    let mut h = hub(app);
-    let taken = h.torrent.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+fn take_answer() {
+    let mut h = hub();
+    let taken = h.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some((seq, source, result)) = taken else { return };
-    if seq != h.torrent.seq {
+    if seq != h.seq {
         return;
     }
-    h.torrent.resolving = false;
+    h.resolving = false;
     match result {
         Ok(meta) => {
-            h.torrent.error = None;
-            h.torrent.pending = Some(PendingTorrent { source, meta });
+            h.error = None;
+            h.pending = Some(PendingTorrent { source, meta });
         }
         Err(e) => {
-            h.torrent.error = Some(e);
-            h.torrent.pending = None;
+            h.error = Some(e);
+            h.pending = None;
         }
     }
 }
@@ -180,9 +197,9 @@ fn files_markup(meta: &TorrentMeta) -> Markup {
     }
 }
 
-fn info_panel(app: &App, oob: bool) -> Markup {
-    let h = hub(app);
-    let (resolving, error, pending) = (h.torrent.resolving, h.torrent.error.clone(), h.torrent.pending.clone());
+fn info_panel(oob: bool) -> Markup {
+    let h = hub();
+    let (resolving, error, pending) = (h.resolving, h.error.clone(), h.pending.clone());
     let state = if resolving { "loading" } else if pending.is_some() { "ready" } else if error.is_some() { "error" } else { "empty" };
     drop(h);
     html! {
@@ -204,8 +221,8 @@ fn info_panel(app: &App, oob: bool) -> Markup {
 
 async fn add_dialog(State(app): State<Shared>) -> Response {
     let s = app.mgr.settings();
-    hub(&app).torrent.source_revision = 0;
-    let preset = hub(&app).torrent.preset.take();
+    hub().source_revision = 0;
+    let preset = hub().preset.take();
     let (mode, magnet, tpath, initial_source) = match &preset {
         Some(TorrentSource::Magnet(m)) => ("1", m.clone(), String::new(), preset.clone()),
         Some(TorrentSource::Torrent(p)) => ("0", String::new(), p.display().to_string(), preset.clone()),
@@ -219,12 +236,12 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
             }
         }
     };
-    drop_pending(&app);
+    drop_pending();
     if let Some(source) = initial_source {
         start_resolve(&app, source);
     }
     let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
-    let panel = info_panel(&app, false);
+    let panel = info_panel(false);
     modal(dialog(
         "d-torrent",
         &t("Add torrent"),
@@ -261,7 +278,7 @@ async fn add_dialog(State(app): State<Shared>) -> Response {
                         legend { (t("Save To")) }
                         div class="pathbox" id="tor-save-path" {
                             input class="in" type="text" name="folder" value=(s.download_dir.display().to_string()) title=(s.download_dir.display().to_string()) autocomplete="off" spellcheck="false";
-                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#tor-save-path input" hx-target="#tor-save-path input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) (t("Browse…")) }
+                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#tor-save-path input" hx-target="#tor-save-path input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder","__title":"__value__"}"# { (icon("folder")) (t("Browse…")) }
                         }
                     }
                     section class="grp tor-optional" {
@@ -299,30 +316,30 @@ async fn paste_magnet() -> Markup {
 async fn resolve(State(app): State<Shared>, Form(p): Params) -> Response {
     let revision = get(&p, "source_rev").parse::<u64>().unwrap_or(0);
     {
-        let mut h = hub(&app);
-        if revision < h.torrent.source_revision {
+        let mut h = hub();
+        if revision < h.source_revision {
             return done(&app);
         }
-        h.torrent.source_revision = revision;
+        h.source_revision = revision;
     }
     match source_of(&p) {
         Some(source) => start_resolve(&app, source),
         None => {
             let mode = get(&p, "mode");
             let supplied = if mode == "1" { !get(&p, "magnet").is_empty() } else { !get(&p, "torrent_path").is_empty() };
-            drop_pending(&app);
+            drop_pending();
             if supplied {
                 let message = if mode == "1" {
                     t("Enter a valid magnet link or info hash.")
                 } else {
                     t("Choose a valid .torrent file.")
                 };
-                hub(&app).torrent.error = Some(message);
+                hub().error = Some(message);
             }
         }
     }
     // the panel is an out-of-band swap, so the visible one is replaced by id
-    let body = html! { (info_panel(&app, true)) div id="tor-list" hx-swap-oob="true" {} };
+    let body = html! { (info_panel(true)) div id="tor-list" hx-swap-oob="true" {} };
     let mut r = body.into_response();
     r.headers_mut().insert("hx-reswap", "none".parse().unwrap());
     r
@@ -330,11 +347,11 @@ async fn resolve(State(app): State<Shared>, Form(p): Params) -> Response {
 
 /// Polled while the check runs.
 async fn info_poll(State(app): State<Shared>) -> Response {
-    let before = hub(&app).torrent.resolving;
-    take_answer(&app);
+    let before = hub().resolving;
+    take_answer();
     let (now, meta) = {
-        let h = hub(&app);
-        (h.torrent.resolving, h.torrent.pending.as_ref().map(|p| p.meta.clone()))
+        let h = hub();
+        (h.resolving, h.pending.as_ref().map(|p| p.meta.clone()))
     };
     if before && now {
         return done(&app);
@@ -343,13 +360,15 @@ async fn info_poll(State(app): State<Shared>) -> Response {
         Some(m) => html! { div id="tor-list" hx-swap-oob="true" { (files_markup(m)) } },
         None => html! { div id="tor-list" hx-swap-oob="true" {} },
     };
-    html! { (info_panel(&app, true)) (list) }.into_response()
+    html! { (info_panel(true)) (list) }.into_response()
 }
 
 /// Return the selected-file count and size while the source is being previewed.
-async fn summary(State(app): State<Shared>, body: Bytes) -> Response {
+async fn summary(State(_app): State<Shared>, body: Bytes) -> Response {
     let mut ticked: Vec<usize> = url::form_urlencoded::parse(&body).filter(|(k, _)| k == "file").filter_map(|(_, v)| v.parse().ok()).collect();
-    let Some(p) = hub(&app).torrent.pending.clone() else { return done(&app) };
+    let Some(p) = hub().pending.clone() else {
+        return maud::PreEscaped(html! { (t("No torrent selected")) }.into_string()).into_response();
+    };
     ticked.sort_unstable();
     ticked.dedup();
     let selected = p.meta.size_of(&ticked);
@@ -358,7 +377,7 @@ async fn summary(State(app): State<Shared>, body: Bytes) -> Response {
 }
 
 async fn cancel(State(app): State<Shared>) -> Response {
-    drop_pending(&app);
+    drop_pending();
     done(&app)
 }
 
@@ -368,12 +387,12 @@ async fn confirm(State(app): State<Shared>, body: Bytes) -> Response {
     let p: std::collections::HashMap<String, String> = pairs.iter().cloned().collect();
     let start = get(&p, "act") != "later";
     let msg = |m: String| html! { div id="tor-msg" hx-swap-oob="true" { (msg_err(&m)) } }.into_response();
-    take_answer(&app);
-    let Some(pend) = hub(&app).torrent.pending.clone() else {
+    take_answer();
+    let Some(pend) = hub().pending.clone() else {
         return msg(t("Choose a torrent file, or paste a magnet link."));
     };
-    if source_of(&p).as_ref() != Some(&pend.source) {
-        drop_pending(&app);
+    if source_identity(&p).as_ref() != Some(&pend.source) {
+        drop_pending();
         return msg(t("Choose a torrent file, or paste a magnet link."));
     }
     let folder = PathBuf::from(get(&p, "folder"));
@@ -408,7 +427,7 @@ async fn confirm(State(app): State<Shared>, body: Bytes) -> Response {
     match app.mgr.add_torrent(req) {
         Ok(id) => {
             // the torrent stays in the session; only the window's copy goes
-            hub(&app).torrent.pending = None;
+            hub().pending = None;
             if start {
                 app.mgr.start(id);
                 super::progress::open(&app, id);

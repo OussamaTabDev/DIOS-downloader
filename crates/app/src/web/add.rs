@@ -22,6 +22,7 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/dlg/add/check", post(check_url))
         .route("/dlg/add/info", post(info_poll))
         .route("/dlg/add/category", post(category))
+        .route("/dlg/add/yt", post(yt_pick))
         .route("/dlg/add/ok", post(ok))
         .route("/dlg/add/browser", post(use_browser))
         .route("/dlg/add/cancel", post(cancel))
@@ -55,6 +56,65 @@ struct ProbeSlot {
     result: Option<Result<ProbeResult, String>>,
 }
 
+#[derive(Default)]
+struct YtSlot {
+    seq: u64,
+    result: Option<Result<batiie_engine::ytdlp::YtInfo, String>>,
+}
+
+fn is_youtube_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    let lower_host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = lower_host.strip_prefix("www.").unwrap_or(lower_host.as_str());
+    let host = host.strip_prefix("m.").unwrap_or(host);
+    if host == "youtu.be" {
+        return u.path_segments().and_then(|mut s| s.next()).is_some_and(|s| !s.is_empty());
+    }
+    if host == "youtube.com" || host == "music.youtube.com" {
+        let path = u.path().to_ascii_lowercase();
+        if path == "/watch" {
+            return u.query_pairs().any(|(k, _)| k == "v");
+        }
+        return ["/shorts/", "/embed/", "/live/", "/v/"]
+            .iter()
+            .any(|p| path.starts_with(p));
+    }
+    false
+}
+
+fn is_video_page_url(url: &str) -> bool {
+    if is_youtube_url(url) {
+        return true;
+    }
+    let Ok(u) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    let lower_host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = lower_host.strip_prefix("www.").unwrap_or(lower_host.as_str());
+    let host = host.strip_prefix("m.").unwrap_or(host);
+    let host = host.strip_prefix("vm.").unwrap_or(host);
+
+    matches!(
+        host,
+        "vimeo.com"
+            | "dailymotion.com"
+            | "tiktok.com"
+            | "facebook.com"
+            | "fb.watch"
+            | "instagram.com"
+            | "x.com"
+            | "twitter.com"
+            | "twitch.tv"
+            | "soundcloud.com"
+            | "bilibili.com"
+            | "b23.tv"
+            | "rumble.com"
+            | "odysee.com"
+    )
+}
+
 struct Session {
     open: AddOpen,
     path: String,
@@ -69,6 +129,11 @@ struct Session {
     shown: bool,
     can_browser: bool,
     warning: String,
+    yt_slot: Arc<Mutex<YtSlot>>,
+    yt_url: String,
+    yt_info: Option<batiie_engine::ytdlp::YtInfo>,
+    yt_selected: String,
+    yt_shown: bool,
 }
 
 /// A download waiting for the answer of the "Duplicate download link" window.
@@ -158,6 +223,11 @@ fn start_session(app: &App, o: AddOpen) {
     } else {
         String::new()
     };
+    let is_video_page = !o.url.is_empty()
+        && is_video_page_url(&o.url)
+        && o.source_page.is_none()
+        && o.source_key.is_none()
+        && o.audio_url.is_none();
     let mut sess = Session {
         auto_path: if o.file_name.as_deref().map(|n| !n.trim().is_empty()).unwrap_or(false) { String::new() } else { path.clone() },
         path,
@@ -171,9 +241,14 @@ fn start_session(app: &App, o: AddOpen) {
         can_browser: false,
         warning,
         open: o.clone(),
+        yt_slot: Arc::new(Mutex::new(YtSlot::default())),
+        yt_url: String::new(),
+        yt_info: None,
+        yt_selected: String::new(),
+        yt_shown: false,
     };
-    // it already downloads while the window is open
-    if !o.url.is_empty() && s.start_while_info && app.mgr.find_url(&o.url).is_none() {
+    // it already downloads while the window is open (not for video pages we still need to resolve)
+    if !o.url.is_empty() && s.start_while_info && app.mgr.find_url(&o.url).is_none() && !is_video_page {
         let p = PathBuf::from(&sess.path);
         let id = app.mgr.add(NewDownload {
             url: o.url.clone(),
@@ -190,7 +265,12 @@ fn start_session(app: &App, o: AddOpen) {
         sess.early_id = Some(id);
     }
     if !o.url.is_empty() {
-        spawn_probe(app, &sess.slot, o.url.clone(), sess.open.headers.clone(), None);
+        if is_video_page {
+            sess.yt_url = o.url.clone();
+            spawn_yt_resolve(app, &sess.yt_slot, o.url.clone());
+        } else {
+            spawn_probe(app, &sess.slot, o.url.clone(), sess.open.headers.clone(), None);
+        }
     }
     hub(app).cur = Some(sess);
 }
@@ -209,6 +289,27 @@ fn spawn_probe(app: &App, slot: &Arc<Mutex<ProbeSlot>>, url: String, mut headers
     let (mgr, slot) = (app.mgr.clone(), slot.clone());
     app.rt.spawn(async move {
         let r = mgr.probe(&url, &headers).await.map_err(|e| format!("{e:#}"));
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.seq == seq {
+            s.result = Some(r);
+        }
+    });
+}
+
+fn spawn_yt_resolve(app: &App, slot: &Arc<Mutex<YtSlot>>, url: String) {
+    let seq = {
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        s.seq += 1;
+        s.result = None;
+        s.seq
+    };
+    let slot = slot.clone();
+    app.rt.spawn(async move {
+        let page = url.clone();
+        let r = tokio::task::spawn_blocking(move || batiie_engine::ytdlp::resolve(&page, None))
+            .await
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|r| r.map_err(|e| format!("{e:#}")));
         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
         if s.seq == seq {
             s.result = Some(r);
@@ -236,6 +337,30 @@ fn saveas_box(path: &str, oob: bool) -> Markup {
     }
 }
 
+fn apply_yt_option(sess: &mut Session, opt: &batiie_engine::ytdlp::YtOption, settings: &batiie_engine::config::Settings) {
+    let base = sess
+        .yt_info
+        .as_ref()
+        .map(|i| i.title.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("video");
+    let name = filename::sanitize(&format!("{}.{}", base, opt.ext));
+    let cat = settings.category_of(&name, &sess.open.url);
+    let path = settings.dir_for(&cat).join(&name).display().to_string();
+    sess.cat = cat;
+    sess.path = path.clone();
+    sess.auto_path = path;
+    sess.yt_selected = opt.key.clone();
+}
+
+fn selected_yt_option<'a>(sess: &'a Session) -> Option<&'a batiie_engine::ytdlp::YtOption> {
+    let info = sess.yt_info.as_ref()?;
+    if let Some(opt) = info.options.iter().find(|o| o.key == sess.yt_selected) {
+        return Some(opt);
+    }
+    info.options.first()
+}
+
 fn remember_label(cat: &str, oob: bool) -> Markup {
     html! { span class="chk-l" id="add-rem-l" hx-swap-oob=[oob.then_some("true")] { (tf("Remember this path for \"{}\" category", &[&t(cat)])) } }
 }
@@ -248,7 +373,59 @@ fn info_panel(app: &App, sess: &mut Session, oob: bool) -> Markup {
     let mut info = String::new();
     let url = sess.open.url.clone();
     let has_check = !sess.open.url.is_empty();
-    if has_check {
+    let video_mode = !sess.yt_url.is_empty() && sess.yt_url == url;
+
+    if video_mode {
+        let res = {
+            let slot = sess.yt_slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.result.clone()
+        };
+        match res {
+            None => probing = true,
+            Some(Ok(yt)) => {
+                if !sess.yt_shown {
+                    sess.yt_shown = true;
+                    sess.can_browser = false;
+                    sess.warning.clear();
+                    sess.yt_info = Some(yt);
+                    if sess.yt_selected.is_empty() {
+                        let s = app.mgr.settings();
+                        if let Some(opt) = selected_yt_option(sess).cloned() {
+                            let current = sess.path.clone();
+                            if sess.auto_path.is_empty() || current == sess.auto_path {
+                                apply_yt_option(sess, &opt, &s);
+                            } else {
+                                sess.yt_selected = opt.key.clone();
+                            }
+                        }
+                    }
+                }
+                if let Some(opt) = selected_yt_option(sess).cloned() {
+                    size_text = if opt.size > 0 { fmt_size(opt.size) } else { t("Unknown size") };
+                    let site = sess
+                        .yt_info
+                        .as_ref()
+                        .map(|i| i.site.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Video");
+                    info = if opt.audio_url.is_some() {
+                        format!("{}  ·  {}  ·  {}", site, opt.label, t("Video + audio"))
+                    } else {
+                        format!("{}  ·  {}", site, opt.label)
+                    };
+                } else {
+                    info = t("No downloadable video was found on this page");
+                }
+            }
+            Some(Err(e)) => {
+                if !sess.yt_shown {
+                    sess.yt_shown = true;
+                    sess.can_browser = is_youtube_url(&url);
+                }
+                error = Some(e);
+            }
+        }
+    } else if has_check {
         let res = {
             let slot = sess.slot.lock().unwrap_or_else(|e| e.into_inner());
             slot.result.clone()
@@ -270,8 +447,7 @@ fn info_panel(app: &App, sess: &mut Session, oob: bool) -> Markup {
                     sess.shown = true;
                     sess.can_browser = false;
                     // Don't show "web page" warning for YouTube URLs
-                    let is_youtube = url.to_ascii_lowercase().starts_with("https://www.youtube.com/")
-                        || url.to_ascii_lowercase().starts_with("https://youtu.be/");
+                    let is_youtube = is_youtube_url(&url);
                     if p.is_web_page() && !is_youtube {
                         sess.warning = t("This address opens a web page, not a file. The link may have expired or need a login.");
                     }
@@ -292,23 +468,56 @@ fn info_panel(app: &App, sess: &mut Session, oob: bool) -> Markup {
     } else {
         info = t("Paste a link and press Check");
     }
-    let ext = filename::extension(Path::new(&sess.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str()).to_uppercase();
+    let ext = filename::extension(
+        Path::new(&sess.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .as_str(),
+    )
+    .to_uppercase();
     let kind = super::page::kind_for(&sess.path);
     let early = sess.early_id.and_then(|id| app.mgr.get(id));
-    let early_running = early.as_ref().is_some_and(|download| download.status.is_running() || download.status == Status::Queued);
+    let early_running = early
+        .as_ref()
+        .is_some_and(|download| download.status.is_running() || download.status == Status::Queued);
     let polling = probing || early_running;
+    let yt_options = sess.yt_info.as_ref().map(|i| i.options.clone()).unwrap_or_default();
+    let yt_selected = sess.yt_selected.clone();
+    let yt_title = sess.yt_info.as_ref().map(|i| i.title.clone()).unwrap_or_default();
+
     html! {
         div id="add-info" class="addinfo" hx-swap-oob=[oob.then_some("true")]
-            hx-post=[polling.then_some("/dlg/add/info")] hx-trigger=[polling.then_some("every 600ms")] hx-include=[polling.then_some("#p-saveas input")] hx-swap=[polling.then_some("none")] {
+            hx-post=[polling.then_some("/dlg/add/info")] hx-trigger=[polling.then_some("every 600ms")] hx-include=[polling.then_some("#d-add form")] hx-swap=[polling.then_some("none")] {
             div class="ai-top" {
                 span class={"ai-icon k-" (kind)} { (icon(super::page::file_icon(kind))) @if !ext.is_empty() { b { (ext) } } }
                 div class="ai-txt" {
                     b class="big-name" title=(sess.path) { (Path::new(&sess.path).file_name().unwrap_or_default().to_string_lossy()) }
-                    @if probing { span class="spin" {} " " (t("Checking the address…")) }
+                    @if probing && video_mode { span class="spin" {} " " (t("Finding video qualities…")) }
+                    @else if probing { span class="spin" {} " " (t("Checking the address…")) }
                     @else if let Some(e) = &error { span class="err-t sel-text" { (e) } }
-                    @else { span class="sel-text" { (info) } }
+                    @else {
+                        @if !yt_title.is_empty() {
+                            div class="sel-text" style="font-weight:600" { (yt_title) }
+                        }
+                        span class="sel-text" { (info) }
+                    }
                 }
                 div class="ai-size" { @for l in size_text.lines() { div { (l) } } }
+            }
+            @if !yt_options.is_empty() {
+                div class="fld" style="margin-top:10px" {
+                    label class="lbl" for="add-ytq" { (t("Quality")) }
+                    select class="in sel" id="add-ytq" name="yt_key"
+                        hx-post="/dlg/add/yt" hx-include="#d-add form" hx-swap="none" {
+                        @for opt in &yt_options {
+                            option value=(&opt.key) selected[opt.key == yt_selected] {
+                                (opt.label)
+                                @if !opt.sub.is_empty() { " (" (opt.sub) ")" }
+                            }
+                        }
+                    }
+                }
             }
             @if let Some(download) = &early {
                 div class="early-transfer" role="status" {
@@ -341,6 +550,18 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
         start_session(&app, AddOpen::url(String::new()));
     }
     let body = {
+        let s = app.mgr.settings();
+        let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
+        let cur_queue = {
+            let view = app.ui().view.clone();
+            let q = view
+                .strip_prefix("queue:")
+                .and_then(|q| q.parse::<u64>().ok())
+                .filter(|q| s.queue(*q).is_some())
+                .unwrap_or(batiie_engine::config::MAIN_QUEUE);
+            q.to_string()
+        };
+        let conns = s.connections();
         let mut h = hub(&app);
         let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
         let panel = info_panel(&app, sess, false);
@@ -373,7 +594,7 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
 /// Check the address in the box (again).
 async fn check_url(State(app): State<Shared>, Form(p): Params) -> Response {
     let url = get(&p, "url");
-    let (slot, headers, was) = {
+    let (slot, yt_slot, headers, was, is_video_page) = {
         let mut h = hub(&app);
         let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
         let was = sess.open.url.clone();
@@ -383,15 +604,29 @@ async fn check_url(State(app): State<Shared>, Form(p): Params) -> Response {
             sess.probe_url.clear();
             sess.shown = false;
             sess.can_browser = false;
-            sess.warning = if !url.is_empty() && app.mgr.find_url(&url).is_some() { t("This address is already in the download list.") } else { String::new() };
+            sess.warning = if !url.is_empty() && app.mgr.find_url(&url).is_some() {
+                t("This address is already in the download list.")
+            } else {
+                String::new()
+            };
             sess.open.url = url.clone();
             // the extras (audio, source page) belong to the original address only
             sess.open.audio_url = None;
             sess.open.source_page = None;
             sess.open.source_key = None;
+            sess.yt_url.clear();
+            sess.yt_info = None;
+            sess.yt_selected.clear();
+            sess.yt_shown = false;
         }
         sess.shown = false;
-        (sess.slot.clone(), sess.open.headers.clone(), was)
+        sess.yt_shown = false;
+        let is_video_page = !url.is_empty()
+            && is_video_page_url(&url)
+            && sess.open.source_page.is_none()
+            && sess.open.source_key.is_none()
+            && sess.open.audio_url.is_none();
+        (sess.slot.clone(), sess.yt_slot.clone(), sess.open.headers.clone(), was, is_video_page)
     };
     if url != was {
         cancel_early(&app);
@@ -401,8 +636,19 @@ async fn check_url(State(app): State<Shared>, Form(p): Params) -> Response {
         let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
         return info_panel(&app, sess, false).into_response();
     }
-    let auth = (flag(&p, "uselogin") && !get(&p, "user").is_empty()).then(|| (get(&p, "user"), p.get("password").cloned().unwrap_or_default()));
-    spawn_probe(&app, &slot, url, headers, auth);
+    if is_video_page {
+        {
+            let mut h = hub(&app);
+            if let Some(sess) = h.cur.as_mut() {
+                sess.yt_url = url.clone();
+            }
+        }
+        spawn_yt_resolve(&app, &yt_slot, url);
+    } else {
+        let auth = (flag(&p, "uselogin") && !get(&p, "user").is_empty())
+            .then(|| (get(&p, "user"), p.get("password").cloned().unwrap_or_default()));
+        spawn_probe(&app, &slot, url, headers, auth);
+    }
     let mut h = hub(&app);
     let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
     info_panel(&app, sess, false).into_response()
@@ -414,23 +660,51 @@ async fn info_poll(State(app): State<Shared>, Form(p): Params) -> Response {
     let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
     // the answer arrived since the last look: name and folder follow it
     let mut extra = String::new();
-    let had = sess.shown;
-    let arrived = sess.slot.lock().unwrap_or_else(|e| e.into_inner()).result.is_some();
-    if arrived && !had {
-        // let info_panel take the result into the session first
-        let _ = info_panel(&app, sess, true);
-        if let Some(probe) = sess.probe.clone() {
+    let url = sess.open.url.clone();
+    let video_mode = !sess.yt_url.is_empty() && sess.yt_url == url;
+
+    if video_mode {
+        let had = sess.yt_shown;
+        let arrived = sess
+            .yt_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .result
+            .is_some();
+        if arrived && !had {
             let current = p.get("saveas").cloned().unwrap_or_default();
-            if !sess.auto_path.is_empty() && current == sess.auto_path {
-                let s = app.mgr.settings();
-                let cat = s.category_of(&probe.file_name, &sess.open.url);
-                let path = s.dir_for(&cat).join(&probe.file_name).display().to_string();
-                sess.cat = cat.clone();
-                sess.auto_path = path.clone();
-                sess.path = path.clone();
+            let auto_before = sess.auto_path.clone();
+            // let info_panel take the result into the session first (applies default option/path)
+            let _ = info_panel(&app, sess, true);
+            let should_update = (!auto_before.is_empty() && current == auto_before) || (auto_before.is_empty() && !current.trim().is_empty());
+            // if info_panel auto-applied a new path and the user hadn't customized it, push OOB updates
+            if should_update && sess.path != current {
+                let path = sess.path.clone();
+                let cat = sess.cat.clone();
                 extra.push_str(&saveas_box(&path, true).into_string());
                 extra.push_str(&category_select(sess).into_string().replacen("<select ", r#"<select hx-swap-oob="true" "#, 1));
                 extra.push_str(&remember_label(&cat, true).into_string());
+            }
+        }
+    } else {
+        let had = sess.shown;
+        let arrived = sess.slot.lock().unwrap_or_else(|e| e.into_inner()).result.is_some();
+        if arrived && !had {
+            // let info_panel take the result into the session first
+            let _ = info_panel(&app, sess, true);
+            if let Some(probe) = sess.probe.clone() {
+                let current = p.get("saveas").cloned().unwrap_or_default();
+                if !sess.auto_path.is_empty() && current == sess.auto_path {
+                    let s = app.mgr.settings();
+                    let cat = s.category_of(&probe.file_name, &sess.open.url);
+                    let path = s.dir_for(&cat).join(&probe.file_name).display().to_string();
+                    sess.cat = cat.clone();
+                    sess.auto_path = path.clone();
+                    sess.path = path.clone();
+                    extra.push_str(&saveas_box(&path, true).into_string());
+                    extra.push_str(&category_select(sess).into_string().replacen("<select ", r#"<select hx-swap-oob="true" "#, 1));
+                    extra.push_str(&remember_label(&cat, true).into_string());
+                }
             }
         }
     }
@@ -453,6 +727,37 @@ async fn category(State(app): State<Shared>, Form(p): Params) -> Response {
     let mut r = html! { (saveas_box(&path, true)) (remember_label(&cat, true)) }.into_response();
     r.headers_mut().insert("hx-reswap", "none".parse().unwrap());
     r
+}
+
+async fn yt_pick(State(app): State<Shared>, Form(p): Params) -> Response {
+    let key = get(&p, "yt_key");
+    let mut extra = String::new();
+    let mut h = hub(&app);
+    let Some(sess) = h.cur.as_mut() else { return super::actions::done(&app) };
+    let Some(opt) = sess
+        .yt_info
+        .as_ref()
+        .and_then(|i| i.options.iter().find(|o| o.key == key).cloned())
+        .or_else(|| selected_yt_option(sess).cloned())
+    else {
+        return info_panel(&app, sess, true).into_response();
+    };
+
+    let current = p.get("saveas").cloned().unwrap_or_default();
+    let should_update_path = sess.auto_path.is_empty() || current == sess.auto_path;
+    sess.yt_selected = opt.key.clone();
+    if should_update_path {
+        let s = app.mgr.settings();
+        apply_yt_option(sess, &opt, &s);
+        extra.push_str(&saveas_box(&sess.path, true).into_string());
+        extra.push_str(&category_select(sess).into_string().replacen("<select ", r#"<select hx-swap-oob="true" "#, 1));
+        extra.push_str(&remember_label(&sess.cat, true).into_string());
+    } else {
+        sess.yt_selected = opt.key.clone();
+    }
+
+    let panel = info_panel(&app, sess, true).into_string();
+    maud::PreEscaped(format!("{panel}{extra}")).into_response()
 }
 
 /// Add the download from the window.
@@ -490,21 +795,91 @@ async fn ok(State(app): State<Shared>, Form(p): Params) -> Response {
         let description = get(&p, "description");
         let mut headers = sess.open.headers.clone();
         headers.auth = (flag(&p, "uselogin") && !get(&p, "user").is_empty()).then(|| (get(&p, "user"), p.get("password").cloned().unwrap_or_default()));
-        NewDownload {
-            url: url.clone(),
-            file_name: name,
-            save_dir: dir,
-            headers,
-            connections: Some(get(&p, "connections").parse::<u32>().unwrap_or(1).clamp(1, 64)),
-            probe,
-            audio_url: if extra_ok { sess.open.audio_url.clone() } else { None },
-            source_page: if extra_ok { sess.open.source_page.clone() } else { None },
-            source_key: if extra_ok { sess.open.source_key.clone() } else { None },
-            queue,
-            description: (!description.is_empty()).then_some(description),
-            pick_quality: None,
-            early: false,
-            start,
+
+        let looks_like_video_page = is_video_page_url(&url)
+            && sess.open.source_page.is_none()
+            && sess.open.source_key.is_none()
+            && sess.open.audio_url.is_none();
+
+        let yt_opt = if !sess.yt_url.is_empty() && sess.yt_url == url {
+            let wanted = p.get("yt_key").cloned().unwrap_or_default();
+            if !wanted.is_empty() {
+                sess.yt_selected = wanted;
+            }
+            selected_yt_option(sess).cloned()
+        } else {
+            None
+        };
+
+        if looks_like_video_page && yt_opt.is_none() {
+            let has_error = sess.yt_url == url
+                && sess
+                    .yt_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.is_err());
+            let msg = if has_error {
+                t("Could not get video qualities. Check the link and try again.")
+            } else if sess.yt_url == url {
+                t("Please wait, video qualities are still loading.")
+            } else {
+                t("Press Check to load video qualities, then choose a format.")
+            };
+            return err(msg);
+        }
+
+        if let Some(opt) = yt_opt {
+            // Use the selected yt-dlp option (actual media URL + optional audio URL).
+            let mut headers = headers;
+            batiie_engine::ytdlp::apply_headers(&mut headers, &opt.headers);
+            let page = url.clone();
+            // ensure filename has the selected extension when user kept auto name
+            let mut final_name = name.clone();
+            if let Some(n) = final_name.as_mut() {
+                let cur_ext = filename::extension(n).to_ascii_lowercase();
+                if cur_ext != opt.ext.to_ascii_lowercase() {
+                    let stem = std::path::Path::new(n)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| n.clone());
+                    *n = filename::sanitize(&format!("{}.{}", stem, opt.ext));
+                }
+            }
+            NewDownload {
+                url: opt.video_url.clone(),
+                file_name: final_name,
+                save_dir: dir,
+                headers,
+                connections: Some(get(&p, "connections").parse::<u32>().unwrap_or(1).clamp(1, 64)),
+                probe: None,
+                audio_url: opt.audio_url.clone(),
+                source_page: Some(page),
+                source_key: Some(opt.key.clone()),
+                queue,
+                description: (!description.is_empty()).then_some(description),
+                pick_quality: None,
+                early: false,
+                start,
+            }
+        } else {
+            NewDownload {
+                url: url.clone(),
+                file_name: name,
+                save_dir: dir,
+                headers,
+                connections: Some(get(&p, "connections").parse::<u32>().unwrap_or(1).clamp(1, 64)),
+                probe,
+                audio_url: if extra_ok { sess.open.audio_url.clone() } else { None },
+                source_page: if extra_ok { sess.open.source_page.clone() } else { None },
+                source_key: if extra_ok { sess.open.source_key.clone() } else { None },
+                queue,
+                description: (!description.is_empty()).then_some(description),
+                pick_quality: None,
+                early: false,
+                start,
+            }
         }
     };
     // the window is done

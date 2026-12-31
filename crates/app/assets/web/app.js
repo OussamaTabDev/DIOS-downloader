@@ -119,6 +119,12 @@
     const d = document.getElementById(id);
     if (d && d.tagName === 'DIALOG') { closedByServer.add(d); d.close(); d.remove(); }
   };
+  const closeFloat = (d) => {
+    if (!d) return;
+    const url = d.dataset?.onclose;
+    if (url) htmx.ajax('POST', url, { source: '#list', swap: 'none' });
+    d.remove();
+  };
   document.body.addEventListener('dlgClose', (e) => closeDialog(typeof e.detail === 'string' ? e.detail : (e.detail && e.detail.value)));
   document.addEventListener('click', (e) => {
     const x = e.target.closest('[data-close]');
@@ -258,9 +264,10 @@
       closeMenus(); openMenu = mt; mt.classList.add('open'); mt.setAttribute('aria-expanded', 'true');
       return;
     }
-    if (e.target.closest('.menu .mi.has-sub')) return;
+    const subTrigger = e.target.closest('.menu .mi.has-sub');
+    if (subTrigger && !e.target.closest('.submenu .mi')) return;
     if (e.target.closest('.menu .mi')) {
-      openMenu?.focus({ preventScroll: true });
+      if (!e.target.closest('[data-focus]')) openMenu?.focus({ preventScroll: true });
       setTimeout(() => { closeMenus(); openMenu = null; }, 0);
       return;
     }

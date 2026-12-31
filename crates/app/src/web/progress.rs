@@ -181,13 +181,13 @@ pub fn live_inner(app: &App, v: &DownloadView) -> Markup {
             }
         }
         @if let Some(e) = &v.error { @if v.status == Status::Failed { (msg_err(e)) } }
-        div class="fld download-path" {
-            span class="fld-l" { (t("Save As")) }
-            div class="pathbox" {
-                input class="in" type="text" readonly value=(v.save_path.display()) aria-label=(t("Save As"));
-                button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(v.save_path.display().to_string()) { (icon("copy")) }
-            }
-        }
+        // div class="fld download-path" {
+        //     span class="fld-l" { (t("Save As")) }
+        //     div class="pathbox" {
+        //         input class="in" type="text" readonly value=(v.save_path.display()) aria-label=(t("Save As"));
+        //         button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(v.save_path.display().to_string()) { (icon("copy")) }
+        //     }
+        // }
         details id="pw-details" class="advanced download-details" open {
             @if !v.segments.is_empty() {
                 table class="connection-table" {
@@ -348,14 +348,7 @@ async fn complete_dialog(State(app): State<Shared>, Path(id): Path<DownloadId>) 
                             span class="muted" { (fmt_size(v.total_size.unwrap_or(v.downloaded))) }
                         }
                     }
-                    div class="done-path" {
-                        label class="fld-l" for="done-path" { (t("Saved as")) }
-                        div class="pathbox" {
-                            textarea class="in sel-text" id="done-path" rows="2" readonly { (path) }
-                            button type="button" class="btn icon" title=(t("Copy file path")) aria-label=(t("Copy file path")) data-copy=(path) { (icon("copy")) }
-                        }
-                    }
-                    (check("dont", &t("Don't show this again"), !app.mgr.peek(|s| s.show_complete_dialog)))
+                    // (check("dont", &t("Don't show this again"), !app.mgr.peek(|s| s.show_complete_dialog)))
                 }
                 (footer(html! {
                     button type="button" class="btn primary" autofocus disabled[!exists] hx-post=(format!("/dlg/complete/{id}/open")) hx-include="closest form" hx-swap="none" { (icon("open")) (t("Open")) }
@@ -403,16 +396,24 @@ async fn complete_op(State(app): State<Shared>, Path((id, op)): Path<(DownloadId
 
 pub const COUNTDOWN: i32 = 30;
 
+fn power_state() -> &'static std::sync::Mutex<Option<(AfterDone, i32)>> {
+    static POWER: std::sync::OnceLock<std::sync::Mutex<Option<(AfterDone, i32)>>> =
+        std::sync::OnceLock::new();
+    POWER.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 pub fn start_countdown(app: &App, action: AfterDone) {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).power = Some((action, COUNTDOWN));
+    *power_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((action, COUNTDOWN));
     app.open("/dlg/countdown");
 }
 
 /// Once a second.
 pub fn tick_countdown(app: &App) {
     let left = {
-        let mut m = app.misc.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((_, left)) = m.power.as_mut() else { return };
+        let mut g = power_state().lock().unwrap_or_else(|e| e.into_inner());
+        let Some((_, left)) = g.as_mut() else { return };
         *left -= 1;
         *left
     };
@@ -422,7 +423,13 @@ pub fn tick_countdown(app: &App) {
 }
 
 fn power_now(app: &App) {
-    let Some((action, _)) = app.misc.lock().unwrap_or_else(|e| e.into_inner()).power.take() else { return };
+    let Some((action, _)) = power_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
     app.push(crate::state::Push::Close("d-countdown".into()));
     // save the list first: the downloads resume after the restart
     app.mgr.shutdown();
@@ -430,8 +437,11 @@ fn power_now(app: &App) {
     batiie_engine::system::power(action, force);
 }
 
-fn countdown_body(app: &App, oob: bool) -> Markup {
-    let (action, left) = app.misc.lock().unwrap_or_else(|e| e.into_inner()).power.unwrap_or((AfterDone::Nothing, 0));
+fn countdown_body(_app: &App, oob: bool) -> Markup {
+    let (action, left) = power_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or((AfterDone::Nothing, 0));
     let text = match action {
         AfterDone::Shutdown => "shut down the computer",
         AfterDone::Hibernate => "hibernate the computer",
@@ -452,7 +462,7 @@ fn countdown_body(app: &App, oob: bool) -> Markup {
 }
 
 async fn countdown_dialog(State(app): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
-    let active = app.misc.lock().unwrap_or_else(|e| e.into_inner()).power.is_some();
+    let active = power_state().lock().unwrap_or_else(|e| e.into_inner()).is_some();
     if q.contains_key("live") {
         if !active {
             return actions::closing(&app, "d-countdown");
@@ -481,7 +491,7 @@ async fn countdown_op(State(app): State<Shared>, Path(op): Path<String>) -> Resp
     match op.as_str() {
         "now" => power_now(&app),
         _ => {
-            app.misc.lock().unwrap_or_else(|e| e.into_inner()).power = None;
+            *power_state().lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
     actions::closing(&app, "d-countdown")

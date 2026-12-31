@@ -224,10 +224,17 @@ if ($iscc) {
     if ($ok) {
         Copy-Item (Join-Path $out "Batiie-Setup.exe") $setup -Force
         Sign-File $setup
-        # version.json: the program reads it from the latest GitHub release
-        # to update itself (version + SHA-256 of the installer)
+        # version.json: local build metadata only. Release metadata is produced
+        # by CI (build.yml), which signs it with UPDATE_SIGNING_KEY. The updater
+        # rejects unsigned version.json, so a local unsigned file must NOT be
+        # published as a release update manifest.
         $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-        $json = "{`n  ""version"": ""$version"",`n  ""url"": ""https://github.com/OussamaTabDev/DIOS-downloader/releases/download/v$version/Batiie-Setup.exe"",`n  ""sha256"": ""$hash""`n}`n"
+        $sig = ""
+        if ($env:UPDATE_SIGNING_KEY) {
+            $sig = (cargo run --quiet --release -p batiie-engine --example sign_update -- $version $hash).Trim()
+            if ($LASTEXITCODE -ne 0 -or $sig.Length -ne 128) { throw "could not sign version.json" }
+        }
+        $json = "{`n  ""version"": ""$version"",`n  ""url"": ""https://github.com/OussamaTabDev/DIOS-downloader/releases/download/v$version/Batiie-Setup.exe"",`n  ""sha256"": ""$hash"",`n  ""sig"": ""$sig""`n}`n"
         [IO.File]::WriteAllText((Join-Path $dist "version.json"), $json)
     } else {
         Fail "Could not create the setup. Tip: move this folder out of Desktop/OneDrive (e.g. to C:\Batiie) and run BUILD.bat again."
@@ -245,7 +252,11 @@ if (Test-Path $setup) {
 }
 if (Test-Path "$dist\version.json") {
     Write-Host ""
-    Write-Host "Also in $dist : version.json (it goes into the GitHub release together with the setup)"
+    if ($env:UPDATE_SIGNING_KEY) {
+        Write-Host "Also in $dist : version.json (signed locally; the canonical published manifest is produced by CI)"
+    } else {
+        Write-Host "Also in $dist : version.json (LOCAL/UNSIGNED - do NOT publish as a release update manifest; the updater rejects unsigned metadata and CI signs the real one)" -ForegroundColor Yellow
+    }
 }
 Start-Process explorer.exe $dist
 Read-Host "Press Enter to close"

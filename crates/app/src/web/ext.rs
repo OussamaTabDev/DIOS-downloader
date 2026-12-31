@@ -32,6 +32,11 @@ fn missing_folder_text() -> String {
     t("The extension folder was not found next to Batiie.exe. Install Batiie again.")
 }
 
+fn browsers_state() -> &'static std::sync::Mutex<Vec<Browser>> {
+    static BROWSERS: std::sync::OnceLock<std::sync::Mutex<Vec<Browser>>> = std::sync::OnceLock::new();
+    BROWSERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
 fn result(steps: &str, folder: &str) -> Markup {
     html! {
         div id="br-result" hx-swap-oob="true" {
@@ -49,11 +54,11 @@ fn result(steps: &str, folder: &str) -> Markup {
     }
 }
 
-async fn open_dialog(State(app): State<Shared>) -> Response {
+async fn open_dialog(State(_app): State<Shared>) -> Response {
     let mut list = detect_all();
     let none_found = list.is_empty();
     list.push(other_browser());
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).browsers = list.clone();
+    *browsers_state().lock().unwrap_or_else(|e| e.into_inner()) = list.clone();
     let folder = extension_dir(false).map(|p| p.display().to_string()).unwrap_or_default();
     let steps = if none_found { t("No browser was found on this computer automatically. Click \"Other browser\" and follow the steps.") } else { String::new() };
     modal(dialog(
@@ -91,7 +96,7 @@ impl PipeMarkup for String {
 }
 
 async fn add(State(app): State<Shared>, Path(i): Path<usize>) -> Response {
-    let b: Option<Browser> = app.misc.lock().unwrap_or_else(|e| e.into_inner()).browsers.get(i).cloned();
+    let b: Option<Browser> = browsers_state().lock().unwrap_or_else(|e| e.into_inner()).get(i).cloned();
     let Some(b) = b else { return done(&app) };
     if b.generic {
         // any browser: the folder path is copied, the steps are the same for all of them

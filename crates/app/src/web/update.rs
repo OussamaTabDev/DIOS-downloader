@@ -92,7 +92,7 @@ async fn round(app: &Arc<App>, at_start: bool) -> bool {
 }
 
 /// What the window shows: written by the check (async side), read by the window.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Shown {
     state: i32,
     heading: String,
@@ -100,6 +100,25 @@ pub struct Shown {
     progress: f32,
     /// downloaded and checked: run this setup (path, sha256)
     install: Option<(PathBuf, String)>,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            state: 1,
+            heading: t("Checking for updates…"),
+            detail: String::new(),
+            progress: -1.0,
+            install: None,
+        }
+    }
+}
+
+fn shown_state() -> Arc<Mutex<Shown>> {
+    static SHOWN: std::sync::OnceLock<Arc<Mutex<Shown>>> = std::sync::OnceLock::new();
+    SHOWN
+        .get_or_init(|| Arc::new(Mutex::new(Shown::default())))
+        .clone()
 }
 
 fn size_text(n: u64) -> String {
@@ -135,7 +154,7 @@ fn body(s: &Shown, live: bool) -> Markup {
 }
 
 async fn open_dialog(State(app): State<Shared>) -> Response {
-    let shared = app.misc.lock().unwrap_or_else(|e| e.into_inner()).update.clone();
+    let shared = shown_state();
     if BUSY.swap(true, Ordering::SeqCst) {
         tell(&shared, 0, t("A new version is being prepared. It is installed by itself when it is ready."), String::new(), -1.0);
     } else {
@@ -199,7 +218,7 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
 }
 
 async fn state(State(app): State<Shared>) -> Response {
-    let shared = app.misc.lock().unwrap_or_else(|e| e.into_inner()).update.clone();
+    let shared = shown_state();
     let (s, install) = {
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
         (g.clone(), g.install.take())

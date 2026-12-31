@@ -1,4 +1,4 @@
-//! Batiie engine.
+﻿//! Batiie engine.
 //!
 //! * `segments`       – splitting a file between connections (dynamic segmentation)
 //! * `http_download`  – multi-connection downloader with resume and retries
@@ -7,8 +7,10 @@
 //!
 //! The UI only needs [`Manager`].
 
+pub mod cancel;
 pub mod category;
 pub mod config;
+pub mod dash;
 pub mod ef2;
 pub mod fileio;
 pub mod filename;
@@ -30,6 +32,9 @@ pub mod torrent;
 pub mod tools;
 pub mod ytdlp;
 
+pub use cancel::Cancelled;
 pub use config::{AfterDone, Schedule, Settings};
 pub use manager::{default_data_dir, DetailsEdit, Event, Manager};
 pub use model::*;
+
+

@@ -3,6 +3,17 @@
 (() => {
   if (window.top !== window) return;
 
+  const extOk = () => {
+    try { return !!(chrome.runtime && chrome.runtime.id); } catch { return false; }
+  };
+  const sendMsg = (msg, cb) => {
+    if (!extOk()) return;
+    try {
+      if (typeof cb === "function") chrome.runtime.sendMessage(msg, cb);
+      else chrome.runtime.sendMessage(msg).catch?.(() => {});
+    } catch (_) {}
+  };
+
   let items = [];
   let panel = { enabled: true, skipSites: [] };
   let downloadConfig = null;
@@ -88,6 +99,17 @@
         score = s;
       }
     }
+    if (best) return best;
+    // No visible video: fall back to a playing/loaded audio element.
+    for (const a of document.querySelectorAll("audio")) {
+      const hasSrc = !!(a.currentSrc || a.src || a.querySelector("source[src]"));
+      if (!hasSrc && a.paused && a.currentTime === 0) continue;
+      const s = (!a.paused && !a.ended ? 4 : 1) + (a.currentTime > 0 ? 1 : 0) + (a.duration > 0 ? 1 : 0);
+      if (s > score) {
+        best = a;
+        score = s;
+      }
+    }
     return best;
   }
 
@@ -133,7 +155,7 @@
     const page = linkFor(v);
     if (page !== lastPage) {
       lastPage = page;
-      chrome.runtime.sendMessage({ type: "dios-video-seen", page }).catch?.(() => {});
+      sendMsg({ type: "dios-video-seen", page });
     }
   }
 
@@ -374,20 +396,21 @@
 
   function rememberPos(b, key) {
     if (b.dx == null || b.dy == null) return;
-    savedPositions[key] = { x: b.dx, y: b.dy };
+    const k = key || location.href;
+    savedPositions[k] = { x: b.dx, y: b.dy };
     try { chrome.storage.local.set({ [POS_KEY]: savedPositions }); } catch (_) {}
   }
 
   function restorePos(b) {
-    if (!lastPage) return;
-    const p = savedPositions[lastPage];
+    const k = lastPage || location.href;
+    const p = savedPositions[k];
     if (p && typeof p.x === "number" && typeof p.y === "number") {
       b.dx = p.x;
       b.dy = p.y;
     }
   }
 
-  function makeBubble(video) {
+  function makeBubble(video, key = video) {
     const host = document.createElement("div");
     host.style.all = "initial";
     host.style.position = "fixed";
@@ -444,11 +467,11 @@
         type: "button",
         "aria-haspopup": "listbox",
         "aria-expanded": "false",
-        "aria-label": "Download this video",
+        "aria-label": "Download media",
       },
       el("div", { class: "ico-wrap" }, svg),
       el("span", { class: "content" },
-        el("span", { id: "label", class: "label", text: "Download this video" }),
+        el("span", { id: "label", class: "label", text: "Download media" }),
         // el("span", { class: "caret", text: "▼", "aria-hidden": "true" })
       ),
       el("span", { class: "x-wrap" },
@@ -461,7 +484,7 @@
 
     root.append(el("style", { text: STYLE }), el("div", { class: "wrap" }, btn, list));
     const b = {
-      host, root, video, open: false, own: null, loading: false,
+      host, root, video, key, fallback: !video, open: false, own: null, loading: false,
       dx: null, dy: null, idle: false, idleTimer: null, closeTimer: null
     };
     const mainBtn = root.getElementById("main");
@@ -489,14 +512,28 @@
       resetIdle();
       e.preventDefault();
     });
+    const useFixedPosition = () => {
+      if (!b.video) return true;
+      if (b.video.tagName === "AUDIO") {
+        const r = b.video.getBoundingClientRect();
+        return !(r.width >= 200 && r.height >= 100 && r.bottom > 0 && r.top < innerHeight);
+      }
+      return false;
+    };
+
     mainBtn.addEventListener("pointermove", (e) => {
       if (!down || e.pointerId !== down.id) return;
       if (!down.moved && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) < 5) return;
       down.moved = true;
       mainBtn.classList.add("drag");
-      const r = video.getBoundingClientRect();
-      b.dx = e.clientX - down.ox - r.left;
-      b.dy = e.clientY - down.oy - r.top;
+      if (useFixedPosition()) {
+        b.dx = e.clientX - down.ox;
+        b.dy = e.clientY - down.oy;
+      } else {
+        const r = b.video.getBoundingClientRect();
+        b.dx = e.clientX - down.ox - r.left;
+        b.dy = e.clientY - down.oy - r.top;
+      }
       placeOne(b);
     });
     mainBtn.addEventListener("pointerup", (e) => {
@@ -505,7 +542,7 @@
       down = null;
       mainBtn.classList.remove("drag");
       mainBtn.releasePointerCapture?.(e.pointerId);
-      if (wasDrag) rememberPos(b, lastPage);
+      if (wasDrag) rememberPos(b, lastPage || location.href);
       else clicked(b);
       resetIdle();
     });
@@ -536,7 +573,7 @@
     });
 
     document.documentElement.appendChild(host);
-    bubbles.set(video, b);
+    bubbles.set(key, b);
     renderOne(b);
     placeOne(b);
     resetIdle();
@@ -608,7 +645,7 @@
       b.loading = true;
       b.open = true;
       renderOne(b, "Looking for the video…");
-      chrome.runtime.sendMessage(
+      sendMsg(
         {
           type: "dios-resolve-video",
           page: ownLink(b.video) || (directSrc(b.video) ? "" : location.href),
@@ -706,8 +743,23 @@
   }
 
   function placeOne(b) {
-    const r = b.video.getBoundingClientRect();
-    const onScreen = r.bottom > 0 && r.top < innerHeight && r.width >= 200 && r.height >= 100 && b.video.isConnected;
+    const anchor = b.video;
+    const isAudioEl = anchor && anchor.tagName === "AUDIO";
+    const r = anchor ? anchor.getBoundingClientRect() : null;
+    const visibleAnchor = !!(anchor && r && r.bottom > 0 && r.top < innerHeight && r.width >= 200 && r.height >= 100 && anchor.isConnected);
+
+    if (!anchor || (isAudioEl && !visibleAnchor)) {
+      // Fallback bubble for detected media / hidden audio players.
+      b.host.style.display = "block";
+      const w = b.host.getBoundingClientRect().width || 170;
+      const x = b.dx == null ? Math.max(8, innerWidth - w - 18) : b.dx;
+      const y = b.dy == null ? Math.max(8, innerHeight - 72) : b.dy;
+      b.host.style.left = `${Math.max(4, Math.min(x, innerWidth - w - 4))}px`;
+      b.host.style.top = `${Math.max(4, Math.min(y, innerHeight - 28))}px`;
+      return;
+    }
+
+    const onScreen = visibleAnchor;
     b.host.style.display = onScreen ? "block" : "none";
     if (!onScreen) return;
 
@@ -723,29 +775,86 @@
     b.host.style.top = `${Math.max(4, Math.min(y, innerHeight - 28))}px`;
   }
 
+  const FALLBACK_KEY = "__dios_fallback__";
+
   function place() {
     if (!panelAllowed()) return;
     const vids = [...document.querySelectorAll("video")].filter((v) => {
       const r = v.getBoundingClientRect();
       return r.width >= 200 && r.height >= 100;
     });
+    const audios = [...document.querySelectorAll("audio")].filter((a) => {
+      const src = a.currentSrc || a.src || a.querySelector("source[src]")?.src || "";
+      return !!src || !a.paused || a.currentTime > 0;
+    });
 
-    for (const [v, b] of bubbles) {
-      if (!v.isConnected) {
+    const mediaEls = [...vids, ...audios];
+
+    for (const [k, b] of bubbles) {
+      const gone = k === FALLBACK_KEY ? false : !k.isConnected;
+      if (gone) {
         if (b.idleTimer) clearTimeout(b.idleTimer);
         if (b.closeTimer) clearTimeout(b.closeTimer);
         b.host.remove();
-        bubbles.delete(v);
+        bubbles.delete(k);
       }
     }
 
-    for (const v of vids.slice(0, 12)) {
+    // If no real media elements, show a fallback bubble when we have detected items.
+    if (!mediaEls.length) {
+      for (const [k, b] of [...bubbles]) {
+        if (k !== FALLBACK_KEY) {
+          if (b.idleTimer) clearTimeout(b.idleTimer);
+          if (b.closeTimer) clearTimeout(b.closeTimer);
+          b.host.remove();
+          bubbles.delete(k);
+        }
+      }
+      if (items.length) {
+        let b = bubbles.get(FALLBACK_KEY);
+        if (!b) b = makeBubble(null, FALLBACK_KEY);
+        if (!b.dismissed) placeOne(b);
+      } else {
+        const b = bubbles.get(FALLBACK_KEY);
+        if (b) {
+          if (b.idleTimer) clearTimeout(b.idleTimer);
+          if (b.closeTimer) clearTimeout(b.closeTimer);
+          b.host.remove();
+          bubbles.delete(FALLBACK_KEY);
+        }
+      }
+      return;
+    }
+
+    // Real media element(s) exist: remove fallback bubble.
+    const fb = bubbles.get(FALLBACK_KEY);
+    if (fb) {
+      if (fb.idleTimer) clearTimeout(fb.idleTimer);
+      if (fb.closeTimer) clearTimeout(fb.closeTimer);
+      fb.host.remove();
+      bubbles.delete(FALLBACK_KEY);
+    }
+
+    for (const v of mediaEls.slice(0, 12)) {
       let b = bubbles.get(v);
       if (!b) {
-        if (isMain(v) ? !items.length : v.paused && !(v.duration > 3) && !directSrc(v)) continue;
+        const hasDirect = !!directSrc(v);
+        const hasMedia = isMain(v)
+          ? (items.length > 0 || hasDirect)
+          : (hasDirect || (!v.paused && !(v.duration > 3)));
+        if (!hasMedia) continue;
         b = makeBubble(v);
       }
       if (!b.dismissed) placeOne(b);
+    }
+
+    const keep = new Set(mediaEls.slice(0, 12));
+    for (const [k, b] of [...bubbles]) {
+      if (k === FALLBACK_KEY || keep.has(k)) continue;
+      if (b.idleTimer) clearTimeout(b.idleTimer);
+      if (b.closeTimer) clearTimeout(b.closeTimer);
+      b.host.remove();
+      bubbles.delete(k);
     }
   }
 
@@ -769,8 +878,9 @@
   function download(b, m) {
     const audio = isAudio(m);
     const ext = m.ext || m.format || (audio ? "mp3" : "mp4");
-    const fileName = `${cleanTitle()}.${ext}`;
-    chrome.runtime.sendMessage({ type: "dios-download", item: m, title: document.title, fileName }, (res) => {
+    const rawName = (m.name || `${cleanTitle()}.${ext}`).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
+    const fileName = rawName.includes(".") ? rawName : `${rawName}.${ext}`;
+    sendMsg({ type: "dios-download", item: m, title: document.title, fileName }, (res) => {
       if (chrome.runtime.lastError || !res || !res.ok) {
         flashOne(b, "Batiie is not running — open the app and try again.", true);
       } else {
@@ -820,10 +930,16 @@
       sendResponse(collectLinks(!!msg.selection));
       return true;
     }
+    if (msg.type === "dios-open-panel-soft") {
+      sendMsg({ type: "dios-media-request" }, (res) => {
+        if (!chrome.runtime.lastError && res && Array.isArray(res)) update(res);
+      });
+      return false;
+    }
     if (msg.type === "dios-open-panel") {
       const v = biggestVideo();
-      let b = v && bubbles.get(v);
-      if (v && !b) b = makeBubble(v);
+      let b = v ? bubbles.get(v) : bubbles.get("__dios_fallback__");
+      if (!b) b = v ? makeBubble(v) : (items.length ? makeBubble(null, "__dios_fallback__") : null);
       if (b) {
         b.dismissed = false;
         document.documentElement.appendChild(b.host);
@@ -836,7 +952,7 @@
     return false;
   });
 
-  chrome.runtime.sendMessage({ type: "dios-config" }, (res) => {
+  sendMsg({ type: "dios-config" }, (res) => {
     if (!chrome.runtime.lastError && res) {
       downloadConfig = res;
       panel = res.panel || res;
@@ -851,6 +967,11 @@
     }
   });
 
+  // Show any media that was already detected before this script loaded.
+  sendMsg({ type: "dios-media-request" }, (res) => {
+    if (!chrome.runtime.lastError && res && Array.isArray(res) && res.length) update(res);
+  });
+
   document.addEventListener("click", (e) => {
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
@@ -860,7 +981,7 @@
     if (!request) return;
 
     e.preventDefault();
-    chrome.runtime.sendMessage(
+    sendMsg(
       { type: "dios-capture-click", ...request, referrer: location.href },
       (res) => {
         if (chrome.runtime.lastError || !res || !res.handled) anchor.click();
@@ -869,7 +990,7 @@
   });
 
   addEventListener("mousedown", (e) => {
-    chrome.runtime.sendMessage({ type: "dios-keys", alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey }).catch?.(() => {});
+    sendMsg({ type: "dios-keys", alt: e.altKey, ctrl: e.ctrlKey, shift: e.shiftKey });
   }, true);
 
   // Close any open bubble when clicking outside of it.
@@ -883,9 +1004,7 @@
     }
   }, true);
 
-  chrome.runtime.sendMessage({ type: "dios-media-request" }, (res) => {
-    if (!chrome.runtime.lastError) update(res);
-  });
+
 
   addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;

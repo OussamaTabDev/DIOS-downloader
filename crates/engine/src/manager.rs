@@ -1,14 +1,15 @@
-//! The download manager: owns every download, runs the queue, the scheduler,
+﻿//! The download manager: owns every download, runs the queue, the scheduler,
 //! speed measurement and persistence. The UI only talks to this type.
 
 use crate::config::{parse_hhmm, AfterDone, QueueDef, Settings, MAIN_QUEUE};
 use crate::filename;
 use crate::hls::{self, HlsJob};
 use crate::http::{self, build_client_with, Progress, ProxyConfig, Shared};
-use crate::http_download::{self, Cancelled, HttpJob, SegTable};
+use crate::cancel::Cancelled;
+use crate::http_download::{self, HttpJob, SegTable};
 use crate::limiter::SpeedLimiter;
 use crate::model::*;
-use crate::mux;
+use crate::dash;
 use crate::torrent::{self, TorrentEngine, TorrentLimits};
 use crate::ytdlp;
 use crate::segments;
@@ -79,6 +80,8 @@ struct Inner {
     quota_blocked: bool,
     /// queues started (by hand or by their schedule) whose "when done" is armed
     queue_armed: HashSet<u64>,
+    /// throttles filesystem checks for missing/restored completed files
+    last_missing_check: Instant,
 }
 
 pub struct Manager {
@@ -157,9 +160,14 @@ impl Manager {
 
         let mut entries = BTreeMap::new();
         let mut next_id = 1;
+        let mut dirty = false;
         for mut rec in store::load_downloads(&data_dir.join("downloads.json")) {
-            if !matches!(rec.status, Status::Completed | Status::Failed | Status::Paused) {
+            if !matches!(rec.status, Status::Completed | Status::Failed | Status::Paused | Status::Missing) {
                 rec.status = Status::Paused;
+                dirty = true;
+            }
+            if reconcile_missing_status(&mut rec) {
+                dirty = true;
             }
             let progress = Arc::new(Progress::default());
             let bytes = if rec.kind != DownloadKind::Hls && !rec.segments.is_empty() {
@@ -193,7 +201,7 @@ impl Manager {
             inner: Mutex::new(Inner {
                 entries,
                 next_id,
-                dirty: false,
+                dirty,
                 last_save: Instant::now(),
                 sched_minute: None,
                 completed: Vec::new(),
@@ -206,6 +214,7 @@ impl Manager {
                 quota_paused: Vec::new(),
                 quota_blocked: false,
                 queue_armed: HashSet::new(),
+                last_missing_check: Instant::now(),
             }),
             settings: RwLock::new(settings),
             shared,
@@ -527,6 +536,9 @@ impl Manager {
         let (hash, size) = {
             let inner = self.inner.lock().unwrap();
             let e = inner.entries.get(&id).ok_or_else(|| anyhow!("download was removed"))?;
+            if e.task.is_some() || e.rec.status.is_running() {
+                anyhow::bail!("stop the torrent before changing selected files");
+            }
             let t = e.rec.torrent.as_ref().ok_or_else(|| anyhow!("download is not a torrent"))?;
             let sizes: Vec<_> = t.file_list.iter().map(|f| f.size).collect();
             let size = selected_torrent_size(&files, &sizes)?;
@@ -537,6 +549,9 @@ impl Manager {
         let selected_have: u64 = files.iter().filter_map(|&i| have.get(i).copied()).sum();
         let mut inner = self.inner.lock().unwrap();
         let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download was removed"))?;
+        if e.task.is_some() || e.rec.status.is_running() {
+            anyhow::bail!("stop the torrent before changing selected files");
+        }
         let t = e.rec.torrent.as_mut().ok_or_else(|| anyhow!("download is not a torrent"))?;
         if t.info_hash != hash { anyhow::bail!("torrent changed while updating its selection"); }
         t.files = files;
@@ -544,13 +559,11 @@ impl Manager {
         e.rec.total_size = Some(size);
         e.rec.downloaded = selected_have.min(size);
         e.progress.bytes.store(e.rec.downloaded, Ordering::Relaxed);
+        e.quota_prev = e.rec.downloaded;
         if e.rec.status == Status::Completed && e.rec.downloaded < size {
             e.rec.status = Status::Paused;
             e.rec.finished_at = None;
-        }
-        if e.rec.status == Status::Downloading && e.rec.downloaded >= size {
-            e.rec.status = Status::Completed;
-            e.rec.finished_at = Some(Utc::now());
+            e.rec.error = None;
         }
         inner.dirty = true;
         Ok(())
@@ -577,20 +590,20 @@ impl Manager {
     /// Stop a torrent in the session when its list entry goes away. The
     /// files stay unless `delete_files` is true - then the torrent's own
     /// folder (many files) or its file (one file) goes too.
-    fn detach_torrent(&self, rec: &DownloadRecord, delete_files: bool) {
+    fn detach_torrent(&self, rec: &DownloadRecord, delete_files: bool) -> Option<tokio::task::JoinHandle<()>> {
         if rec.kind != DownloadKind::Torrent {
-            return;
+            return None;
         }
-        let Some(t) = &rec.torrent else { return };
+        let Some(t) = &rec.torrent else { return None; };
         let engine = self.torrents.clone();
         let hash = t.info_hash.clone();
         let multi = t.work_dir != rec.save_dir;
         let work_dir = t.work_dir.clone();
         let target = rec.target_path();
-        self.rt.spawn(async move {
+        Some(self.rt.spawn(async move {
             engine.remove(&hash, delete_files).await;
             if delete_files {
-                for _ in 0..4 {
+                for _ in 0..8 {
                     let gone = if multi {
                         !work_dir.exists() || std::fs::remove_dir_all(&work_dir).is_ok()
                     } else {
@@ -602,7 +615,22 @@ impl Manager {
                     tokio::time::sleep(Duration::from_millis(700)).await;
                 }
             }
+        }))
+    }
+
+    fn detach_torrent_blocking(&self, rec: &DownloadRecord, delete_files: bool) {
+        let Some(handle) = self.detach_torrent(rec, delete_files) else { return; };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.rt.spawn(async move {
+            let _ = handle.await;
+            let _ = tx.send(());
         });
+        // Avoid blocking an async worker thread when possible.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let _ = std::thread::spawn(move || rx.recv_timeout(Duration::from_secs(30))).join();
+        } else {
+            let _ = rx.recv_timeout(Duration::from_secs(30));
+        }
     }
 
     /// Resume / start one download (it waits in the queue if too many run).
@@ -665,6 +693,7 @@ impl Manager {
     pub fn remove(&self, id: DownloadId, delete_file: bool) {
         let entry = {
             let mut inner = self.inner.lock().unwrap();
+            inner.quota_paused.retain(|&x| x != id);
             inner.dirty = true;
             inner.entries.remove(&id)
         };
@@ -673,7 +702,7 @@ impl Manager {
             t.cancel();
         }
         let rec = entry.rec;
-        self.detach_torrent(&rec, delete_file);
+        let _ = self.detach_torrent(&rec, delete_file);
         self.rt.spawn(async move {
             // give running connections a moment to close their file handles
             tokio::time::sleep(Duration::from_millis(800)).await;
@@ -696,6 +725,9 @@ impl Manager {
     pub fn remove_many(&self, ids: &[DownloadId]) {
         let gone: Vec<Entry> = {
             let mut inner = self.inner.lock().unwrap();
+            if !ids.is_empty() {
+                inner.quota_paused.retain(|id| !ids.contains(id));
+            }
             inner.dirty = true;
             ids.iter().filter_map(|id| inner.entries.remove(id)).collect()
         };
@@ -707,7 +739,7 @@ impl Manager {
             if let Some(t) = &e.task {
                 t.cancel();
             }
-            self.detach_torrent(&e.rec, false);
+            let _ = self.detach_torrent(&e.rec, false);
             if e.rec.status != Status::Completed {
                 recs.push(e.rec);
             }
@@ -739,6 +771,7 @@ impl Manager {
     pub fn discard(&self, id: DownloadId) {
         let entry = {
             let mut inner = self.inner.lock().unwrap();
+            inner.quota_paused.retain(|&x| x != id);
             inner.dirty = true;
             inner.entries.remove(&id)
         };
@@ -747,6 +780,7 @@ impl Manager {
             t.cancel();
         }
         let rec = entry.rec;
+        let _ = self.detach_torrent(&rec, true);
         self.rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(800)).await;
             // the file got its name when it was added (a free one), so
@@ -755,7 +789,11 @@ impl Manager {
                 let mut ok = remove_temp_files(&rec);
                 let target = rec.target_path();
                 if target.exists() {
-                    ok &= std::fs::remove_file(&target).is_ok();
+                    ok &= if target.is_dir() {
+                        std::fs::remove_dir_all(&target).is_ok()
+                    } else {
+                        std::fs::remove_file(&target).is_ok()
+                    };
                 }
                 if ok {
                     break;
@@ -773,22 +811,62 @@ impl Manager {
             anyhow::bail!("only finished downloads can be moved");
         }
         if e.rec.kind == DownloadKind::Torrent {
-            // seeding holds the file in the session: let it go before moving
-            if let Some(t) = &e.rec.torrent {
-                let engine = self.torrents.clone();
-                let hash = t.info_hash.clone();
-                self.rt.spawn(async move { engine.remove(&hash, false).await });
+            let rec_clone = e.rec.clone();
+            // release lock while waiting for session detach
+            drop(inner);
+            self.detach_torrent_blocking(&rec_clone, false);
+            inner = self.inner.lock().unwrap();
+            let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download not found"))?;
+            if !matches!(e.rec.status, Status::Completed | Status::Missing) {
+                anyhow::bail!("only finished downloads can be moved");
             }
         }
-        let from = e.rec.target_path();
+        let from = {
+            let e = inner.entries.get(&id).ok_or_else(|| anyhow!("download not found"))?;
+            e.rec.target_path()
+        };
         if let Some(dir) = new_path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        if std::fs::rename(&from, new_path).is_err() {
-            // another drive: copy, then delete the old one
-            std::fs::copy(&from, new_path)?;
-            std::fs::remove_file(&from)?;
+        if from != new_path {
+            if std::fs::rename(&from, new_path).is_err() {
+                // another drive: copy to temp, then rename, then remove old
+                let tmp_name = format!(
+                    ".{}.batiie-move-{}-{}",
+                    new_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("download"),
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                );
+                let tmp = new_path.with_file_name(tmp_name);
+                if let Err(err) = copy_path(&from, &tmp) {
+                    let _ = remove_path(&tmp);
+                    return Err(err.into());
+                }
+                if let Err(err) = std::fs::rename(&tmp, new_path) {
+                    let _ = remove_path(&tmp);
+                    return Err(err.into());
+                }
+                if let Err(err) = remove_path(&from) {
+                    // target is already in place; keep record consistent and report cleanup issue
+                    let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download not found"))?;
+                    e.rec.save_dir = new_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                    e.rec.file_name = new_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| e.rec.file_name.clone());
+                    e.rec.category = self.settings.read().unwrap().category_of(&e.rec.file_name, &e.rec.url);
+                    inner.dirty = true;
+                    return Err(err.into());
+                }
+            }
         }
+        let e = inner.entries.get_mut(&id).ok_or_else(|| anyhow!("download not found"))?;
         e.rec.save_dir = new_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         e.rec.file_name = new_path
             .file_name()
@@ -874,21 +952,45 @@ impl Manager {
         }
         if matches!(e.rec.status, Status::Completed | Status::Missing) {
             anyhow::bail!("use Move / Rename for finished files");
-        }if e.rec.kind == DownloadKind::Torrent {
+        }
+        if e.rec.kind == DownloadKind::Torrent {
             anyhow::bail!("choose the folder in the torrent's Properties window instead");
         }
         let old = e.rec.clone();
         std::fs::create_dir_all(dir)?;
-        e.rec.save_dir = dir.to_path_buf();
-        e.rec.file_name = filename::sanitize(name);
-        e.rec.auto_name = false;
-        for (from, to) in old.temp_paths().into_iter().zip(e.rec.temp_paths()) {
-            if from.exists() && from != to && std::fs::rename(&from, &to).is_err() {
-                e.rec.save_dir = old.save_dir.clone();
-                e.rec.file_name = old.file_name.clone();
-                anyhow::bail!("could not move the partly downloaded data");
+        let mut new = old.clone();
+        new.save_dir = dir.to_path_buf();
+        new.file_name = filename::sanitize(name);
+        new.auto_name = false;
+
+        let moves: Vec<(PathBuf, PathBuf)> = old
+            .temp_paths()
+            .into_iter()
+            .zip(new.temp_paths())
+            .filter(|(from, to)| from.exists() && from != to)
+            .collect();
+        // Preflight: avoid obvious destination conflicts.
+        for (_, to) in &moves {
+            if to.exists() {
+                anyhow::bail!("could not move the partly downloaded data: destination already exists");
             }
         }
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (from, to) in &moves {
+            let res = std::fs::rename(from, to).or_else(|_| copy_path(from, to).and_then(|_| remove_path(from)));
+            if let Err(err) = res {
+                // rollback
+                for (src, dst) in moved.iter().rev() {
+                    let _ = std::fs::rename(dst, src).or_else(|_| copy_path(dst, src).and_then(|_| remove_path(dst)));
+                }
+                return Err(anyhow!("could not move the partly downloaded data: {err}"));
+            }
+            moved.push((from.clone(), to.clone()));
+        }
+
+        e.rec.save_dir = new.save_dir;
+        e.rec.file_name = new.file_name;
+        e.rec.auto_name = false;
         inner.dirty = true;
         Ok(())
     }
@@ -915,6 +1017,15 @@ impl Manager {
             if !done {
                 let name = filename::sanitize(name);
                 if dir != e.rec.save_dir || name != e.rec.file_name {
+                    let stable = e.rec.work_stem.is_some();
+                    let has_partial = e.task.is_some()
+                        || e.rec.downloaded > 0
+                        || !e.rec.segments.is_empty()
+                        || !e.rec.audio_segments.is_empty()
+                        || e.rec.temp_paths().iter().any(|p| p.exists());
+                    if !stable && has_partial {
+                        anyhow::bail!("stop the download before changing its folder or name");
+                    }
                     std::fs::create_dir_all(dir)?;
                     e.rec.save_dir = dir.to_path_buf();
                     e.rec.file_name = name;
@@ -1051,55 +1162,85 @@ impl Manager {
 
     /// Start a failed/finished download again from zero.
     pub fn restart(self: &Arc<Self>, id: DownloadId) {
-        {
-            let mut inner = self.inner.lock().unwrap();
-            let Some(e) = inner.entries.get_mut(&id) else { return };
-            if e.task.is_some() {
-                return;
-            }
-            if e.rec.kind == DownloadKind::Torrent {
-                // redownload: the torrent's data goes away and is fetched again
-                if let Some(t) = &e.rec.torrent {
-                    let engine = self.torrents.clone();
-                    let hash = t.info_hash.clone();
-                    let multi = t.work_dir != e.rec.save_dir;
-                    let work_dir = t.work_dir.clone();
-                    let target = e.rec.target_path();
-                    self.rt.spawn(async move {
-                        engine.remove(&hash, true).await;
-                        for _ in 0..4 {
-                            let gone = if multi {
-                                !work_dir.exists() || std::fs::remove_dir_all(&work_dir).is_ok()
-                            } else {
-                                !target.exists() || std::fs::remove_file(&target).is_ok()
-                            };
-                            if gone {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(700)).await;
-                        }
-                    });
-                }
-                e.rec.downloaded = 0;
-                e.rec.parts_done = 0;
-                e.rec.status = Status::Queued;
-                e.rec.error = None;
-                inner.dirty = true;
-                drop(inner);
-                self.pump();
-                return;
-            }
-            remove_temp_files(&e.rec);
-            e.segs.lock().unwrap().clear();
-            e.audio_segs.lock().unwrap().clear();
-            e.progress.bytes.store(0, Ordering::Relaxed);
-            e.progress.parts_done.store(0, Ordering::Relaxed);
-            e.rec.downloaded = 0;
-            e.rec.parts_done = 0;
-            e.rec.status = Status::Queued;
-            e.rec.error = None;
-            inner.dirty = true;
+        let mut inner = self.inner.lock().unwrap();
+        if inner.entries.get(&id).map(|e| e.task.is_some()).unwrap_or(true) {
+            return;
         }
+        inner.quota_paused.retain(|&x| x != id);
+        let Some(e) = inner.entries.get_mut(&id) else { return };
+        // reset common runtime state
+        e.rec.downloaded = 0;
+        e.rec.parts_done = 0;
+        e.rec.parts_total = 0;
+        e.rec.finished_at = None;
+        e.rec.error = None;
+        e.rec.retry_count = 0;
+        e.rec.segments.clear();
+        e.rec.audio_segments.clear();
+        e.progress.bytes.store(0, Ordering::Relaxed);
+        e.progress.parts_done.store(0, Ordering::Relaxed);
+        e.progress.parts_total.store(0, Ordering::Relaxed);
+        e.progress.connections.store(0, Ordering::Relaxed);
+        e.progress.uploaded.store(0, Ordering::Relaxed);
+        e.progress.up_bps.store(0, Ordering::Relaxed);
+        e.progress.peers.store(0, Ordering::Relaxed);
+        e.progress.seen.store(0, Ordering::Relaxed);
+        e.progress.checking.store(false, Ordering::Relaxed);
+        e.progress.assembling.store(false, Ordering::Relaxed);
+        e.segs.lock().unwrap().clear();
+        e.audio_segs.lock().unwrap().clear();
+        e.speed.samples.clear();
+        e.speed.value = 0.0;
+        e.quota_prev = 0;
+
+        if e.rec.kind == DownloadKind::Torrent {
+            let info = e.rec.torrent.clone();
+            let save_dir = e.rec.save_dir.clone();
+            let target = e.rec.target_path();
+            // Hold in Paused until the old session/files are detached.
+            e.rec.status = Status::Paused;
+            inner.dirty = true;
+            let mgr = self.clone();
+            drop(inner);
+            self.rt.spawn(async move {
+                if let Some(t) = info {
+                    let multi = t.work_dir != save_dir;
+                    let work_dir = t.work_dir.clone();
+                    mgr.torrents.remove(&t.info_hash, true).await;
+                    for _ in 0..8 {
+                        let gone = if multi {
+                            !work_dir.exists() || std::fs::remove_dir_all(&work_dir).is_ok()
+                        } else {
+                            !target.exists() || std::fs::remove_file(&target).is_ok()
+                        };
+                        if gone {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                    }
+                }
+                {
+                    let mut inner = mgr.inner.lock().unwrap();
+                    if let Some(e) = inner.entries.get_mut(&id) {
+                        if e.task.is_none() && e.rec.kind == DownloadKind::Torrent {
+                            e.rec.status = Status::Queued;
+                            e.rec.error = None;
+                            e.rec.downloaded = 0;
+                            e.progress.bytes.store(0, Ordering::Relaxed);
+                            e.quota_prev = 0;
+                        }
+                    }
+                    inner.dirty = true;
+                }
+                mgr.pump();
+            });
+            return;
+        }
+
+        remove_temp_files(&e.rec);
+        e.rec.status = Status::Queued;
+        inner.dirty = true;
+        drop(inner);
         self.pump();
     }
 
@@ -1338,6 +1479,11 @@ impl Manager {
                 e.rec.parts_done = e.progress.parts_done.load(Ordering::Relaxed);
                 e.progress.assembling.store(false, Ordering::Relaxed);
                 match result {
+                    Ok(()) if cancel.is_cancelled() => {
+                        if e.rec.status.is_running() {
+                            e.rec.status = Status::Paused;
+                        }
+                    }
                     Ok(()) => {
                         e.rec.status = Status::Completed;
                         e.rec.error = None;
@@ -1517,25 +1663,37 @@ impl Manager {
                     max_request: http_download::max_request_for(rec.request_url()),
                     limiter: limiter.clone(),
                 };
-                http_download::run(self.shared.clone(), job, segs, progress, cancel).await?;
+                http_download::run(self.shared.clone(), job, segs, progress, cancel.clone()).await?;
             }
             DownloadKind::Hls => {
-                let job = HlsJob {
-                    url: rec.request_url().to_string(),
-                    headers: rec.headers.clone(),
-                    user_agent: settings.user_agent.clone(),
-                    output: part.clone(),
-                    temp_dir: rec.hls_temp_dir(),
-                    connections: rec.connections,
-                    retries: settings.transport_retries(),
-                    limiter: limiter.clone(),
-                };
-                hls::run(self.shared.clone(), job, progress, cancel).await?;
+                let assembled = part.exists()
+                    && std::fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false)
+                    && !rec.hls_temp_dir().exists();
+                if !assembled {
+                    let job = HlsJob {
+                        url: rec.request_url().to_string(),
+                        headers: rec.headers.clone(),
+                        user_agent: settings.user_agent.clone(),
+                        output: part.clone(),
+                        temp_dir: rec.hls_temp_dir(),
+                        connections: rec.connections,
+                        retries: settings.transport_retries(),
+                        limiter: limiter.clone(),
+                    };
+                    hls::run(self.shared.clone(), job, progress, cancel.clone()).await?;
+                }
             }
             DownloadKind::Dash => unreachable!("handled by run_dash"),
             DownloadKind::Torrent => unreachable!("handled by run_torrent"),
         }
-        self.finish_file(id, &rec)
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        self.finish_file(id, &rec)?;
+        if rec.kind == DownloadKind::Hls {
+            let _ = std::fs::remove_dir_all(rec.hls_temp_dir());
+        }
+        Ok(())
     }
 
     /// A torrent download: the queue starts it like every other download;
@@ -1730,17 +1888,45 @@ impl Manager {
                 .map(|e| (e.rec.save_dir.clone(), e.rec.file_name.clone()))
                 .unwrap_or_else(|| (rec.save_dir.clone(), rec.file_name.clone()))
         };
+        let source = rec.part_path();
         let mut target = save_dir.join(&file_name);
+        if !source.exists() {
+            // already moved/finalized in a previous attempt
+            if target.exists() {
+                return Ok(());
+            }
+            anyhow::bail!("downloaded part is missing");
+        }
         if target.exists() {
             let name = filename::unique_name(&save_dir, &file_name);
             target = save_dir.join(&name);
             self.update(id, move |x| x.file_name = name);
         }
         let _ = std::fs::create_dir_all(&save_dir);
-        if std::fs::rename(rec.part_path(), &target).is_err() {
-            // temporary folder on another disk: copy, then remove
-            std::fs::copy(rec.part_path(), &target)?;
-            let _ = std::fs::remove_file(rec.part_path());
+        if std::fs::rename(&source, &target).is_err() {
+            // temporary folder on another disk: copy to temp name, then atomically rename
+            let tmp_name = format!(
+                ".{}.batiie-move-{}-{}",
+                target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download"),
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let tmp = target.with_file_name(tmp_name);
+            if let Err(e) = std::fs::copy(&source, &tmp) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            if let Err(e) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            let _ = std::fs::remove_file(&source);
         }
         let settings = self.settings();
         if settings.set_file_date {
@@ -1768,93 +1954,29 @@ impl Manager {
         cancel: CancellationToken,
         settings: &Settings,
     ) -> anyhow::Result<()> {
+        let video_part = rec.video_part_path();
+        let audio_part = rec.audio_part_path();
+        let output = rec.part_path();
+        let merged_done = output.exists()
+            && std::fs::metadata(&output).map(|m| m.len() > 0).unwrap_or(false)
+            && !video_part.exists()
+            && !audio_part.exists();
+        if merged_done {
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
+            self.finish_file(id, &rec)?;
+            return Ok(());
+        }
         let audio_url = rec
             .audio_url
             .clone()
             .ok_or_else(|| anyhow!("this download has no audio stream"))?;
-        let finished = |t: &SegTable| {
-            let t = t.lock().unwrap();
-            !t.is_empty() && segments::all_finished(&t)
-        };
-        // both parts already on disk (e.g. ffmpeg was missing last time):
-        // skip the network completely, the links may have expired by now
-        let both_done = finished(&segs)
-            && finished(&audio_segs)
-            && rec.video_part_path().exists()
-            && rec.audio_part_path().exists();
+        let both_done = dash::parts_complete(&segs, &audio_segs, &video_part, &audio_part);
 
         if !both_done {
+            // refresh before probing: YouTube links expire
             self.refresh_source(id, &mut rec, &cancel).await?;
-            let audio_url = rec.audio_url.clone().unwrap_or(audio_url);
-            let ua = settings.user_agent.clone();
-            let client = self.shared.client();
-            let probes = async {
-                tokio::try_join!(
-                    http::probe(&client, &rec.url, &rec.headers, &ua),
-                    http::probe(&client, &audio_url, &rec.headers, &ua),
-                )
-            };
-            let (vp, ap) = tokio::select! {
-                r = probes => r?,
-                _ = cancel.cancelled() => return Err(Cancelled.into()),
-            };
-            let old_audio = rec.total_size.zip(rec.video_size).map(|(t, v)| t.saturating_sub(v));
-            if vp.total_size != rec.video_size || !vp.resumable {
-                segs.lock().unwrap().clear();
-            }
-            if ap.total_size != old_audio || !ap.resumable {
-                audio_segs.lock().unwrap().clear();
-            }
-            rec.video_size = vp.total_size;
-            rec.total_size = vp.total_size.zip(ap.total_size).map(|(v, a)| v + a);
-            rec.resumable = vp.resumable && ap.resumable;
-            rec.final_url = Some(vp.final_url.clone());
-            if let Some(total) = rec.total_size {
-                let have = segments::downloaded(&segs.lock().unwrap()) + segments::downloaded(&audio_segs.lock().unwrap());
-                // video + audio parts, then the merged file next to them
-                system::check_room(&rec.work_dir(), (total * 2).saturating_sub(have), Some(total)).map_err(|m| anyhow!(m))?;
-            }
-            {
-                let r = rec.clone();
-                self.update(id, move |x| {
-                    x.final_url = r.final_url;
-                    x.total_size = r.total_size;
-                    x.video_size = r.video_size;
-                    x.resumable = r.resumable;
-                    if x.status == Status::Connecting {
-                        x.status = Status::Downloading;
-                    }
-                });
-            }
-
-            let video_job = HttpJob {
-                url: vp.final_url.clone(),
-                headers: rec.headers.clone(),
-                user_agent: ua.clone(),
-                total_size: vp.total_size,
-                resumable: vp.resumable,
-                part_path: rec.video_part_path(),
-                connections: rec.connections,
-                min_split: settings.min_split(),
-                retries: settings.transport_retries(),
-                progress_base: 0,
-                max_request: http_download::max_request_for(&vp.final_url),
-                limiter: limiter.clone(),
-            };
-            http_download::run(self.shared.clone(), video_job.clone(), segs.clone(), progress.clone(), cancel.clone())
-                .await?;
-            let video_bytes = vp.total_size.unwrap_or_else(|| progress.bytes.load(Ordering::Relaxed));
-            let audio_job = HttpJob {
-                url: ap.final_url.clone(),
-                total_size: ap.total_size,
-                resumable: ap.resumable,
-                part_path: rec.audio_part_path(),
-                progress_base: video_bytes,
-                max_request: http_download::max_request_for(&ap.final_url),
-                ..video_job
-            };
-            http_download::run(self.shared.clone(), audio_job, audio_segs.clone(), progress.clone(), cancel.clone())
-                .await?;
         } else {
             self.update(id, |x| {
                 if x.status == Status::Connecting {
@@ -1863,18 +1985,61 @@ impl Manager {
             });
         }
 
-        // merge
-        progress.assembling.store(true, Ordering::Relaxed);
-        let (video, audio, output, name) = (
-            rec.video_part_path(),
-            rec.audio_part_path(),
-            rec.part_path(),
-            rec.file_name.clone(),
-        );
-        tokio::task::spawn_blocking(move || mux::merge(&video, &audio, &output, &name)).await??;
+        let audio_url = rec.audio_url.clone().unwrap_or(audio_url);
+        let job = dash::DashJob {
+            video_url: rec.url.clone(),
+            audio_url,
+            headers: rec.headers.clone(),
+            user_agent: settings.user_agent.clone(),
+            video_part,
+            audio_part,
+            output_part: rec.part_path(),
+            final_name: rec.file_name.clone(),
+            connections: rec.connections,
+            min_split: settings.min_split(),
+            retries: settings.transport_retries(),
+            limiter,
+            known_video_size: rec.video_size,
+            known_total_size: rec.total_size,
+            video_segs: segs,
+            audio_segs,
+        };
+
+        let work_dir = rec.work_dir();
+        dash::run(
+            self.shared.clone(),
+            job,
+            progress,
+            cancel.clone(),
+            |probed| {
+                if let Some(total) = probed.total_size {
+                    let have = probed.already_downloaded;
+                    // video + audio parts, then the merged file next to them
+                    system::check_room(&work_dir, (total * 2).saturating_sub(have), Some(total))
+                        .map_err(|m| anyhow!(m))?;
+                }
+                let p = probed.clone();
+                self.update(id, move |x| {
+                    x.final_url = Some(p.video_final_url);
+                    x.total_size = p.total_size;
+                    x.video_size = p.video_size;
+                    x.resumable = p.resumable;
+                    if x.status == Status::Connecting {
+                        x.status = Status::Downloading;
+                    }
+                });
+                Ok(())
+            },
+        )
+        .await?;
+
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        self.finish_file(id, &rec)?;
         let _ = std::fs::remove_file(rec.video_part_path());
         let _ = std::fs::remove_file(rec.audio_part_path());
-        self.finish_file(id, &rec)
+        Ok(())
     }
 
     fn tick(self: &Arc<Self>) {
@@ -1911,6 +2076,12 @@ impl Manager {
                         // light smoothing on top of the 2 s window
                         m.value = if m.value == 0.0 { rate } else { m.value * 0.5 + rate * 0.5 };
                     }
+                }
+            }
+            if now.duration_since(inner.last_missing_check) >= MISSING_CHECK_EVERY {
+                inner.last_missing_check = now;
+                if reconcile_missing_entries(&mut inner) {
+                    inner.dirty = true;
                 }
             }
             self.track_quota(&mut inner, now, fresh_bytes);
@@ -1987,22 +2158,37 @@ impl Manager {
     }
 
     /// Downloads > "When all downloads finish": fire once everything that was
-    /// running or waiting is done.
+    /// running or waiting is done (and there are no paused/quota-blocked/failed items).
     fn check_all_done(self: &Arc<Self>) {
         let action = {
             let mut inner = self.inner.lock().unwrap();
             if inner.when_all_done == AfterDone::Nothing {
                 return;
             }
-            let busy = inner
-                .entries
-                .values()
-                .any(|e| e.task.is_some() || e.rec.status == Status::Queued);
+            let busy = inner.entries.values().any(|e| {
+                e.task.is_some()
+                    || matches!(
+                        e.rec.status,
+                        Status::Queued | Status::Connecting | Status::Downloading | Status::Assembling
+                    )
+            });
             if busy {
                 inner.all_done_seen_active = true;
                 return;
             }
             if !inner.all_done_seen_active {
+                return;
+            }
+            let has_pending = inner.quota_blocked
+                || !inner.quota_paused.is_empty()
+                || inner.entries.values().any(|e| {
+                    e.task.is_some() || !matches!(e.rec.status, Status::Completed)
+                });
+            if has_pending {
+                return;
+            }
+            // Conservative: only act when there is at least one completed download.
+            if inner.entries.is_empty() {
                 return;
             }
             inner.all_done_seen_active = false;
@@ -2047,11 +2233,19 @@ impl Manager {
             let mut inner = self.inner.lock().unwrap();
             let armed: Vec<u64> = inner.queue_armed.iter().copied().collect();
             for q in armed {
-                let busy = inner
+                let has_pending = inner.quota_blocked
+                    || inner.quota_paused.iter().any(|id| {
+                        inner.entries.get(id).map(|e| e.rec.queue == Some(q)).unwrap_or(false)
+                    })
+                    || inner.entries.values().any(|e| {
+                        e.rec.queue == Some(q)
+                            && (e.task.is_some() || !matches!(e.rec.status, Status::Completed))
+                    });
+                let has_completed = inner
                     .entries
                     .values()
-                    .any(|e| e.rec.queue == Some(q) && (e.task.is_some() || e.rec.status == Status::Queued));
-                if !busy {
+                    .any(|e| e.rec.queue == Some(q) && matches!(e.rec.status, Status::Completed));
+                if !has_pending && has_completed {
                     inner.queue_armed.remove(&q);
                     inner.events.push(Event::QueueDone(q));
                     done.push(q);
@@ -2183,6 +2377,32 @@ fn release_quota_paused(inner: &mut Inner) {
     }
 }
 
+fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_path(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
 /// Delete every temporary file of a download. Returns false if something
 /// could not be removed (still open), so the caller can retry.
 fn remove_temp_files(rec: &DownloadRecord) -> bool {
@@ -2281,6 +2501,38 @@ fn with_login(s: &Settings, url: &str, h: &RequestHeaders) -> RequestHeaders {
     h
 }
 
+const MISSING_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+fn reconcile_missing_status(rec: &mut DownloadRecord) -> bool {
+    match rec.status {
+        Status::Completed if !rec.target_path().exists() => {
+            rec.status = Status::Missing;
+            true
+        }
+        Status::Missing if rec.target_path().exists() => {
+            rec.status = Status::Completed;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn reconcile_missing_entries(inner: &mut Inner) -> bool {
+    let mut changed = false;
+    for e in inner.entries.values_mut() {
+        if e.task.is_some() || e.rec.status.is_running() {
+            continue;
+        }
+        if !matches!(e.rec.status, Status::Completed | Status::Missing) {
+            continue;
+        }
+        if reconcile_missing_status(&mut e.rec) {
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn collect_records(inner: &Inner) -> Vec<DownloadRecord> {
     inner
         .entries
@@ -2367,3 +2619,5 @@ mod rename_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+

@@ -103,6 +103,7 @@ pub fn build_client_with(proxy: &ProxyConfig) -> anyhow::Result<Client> {
         .http1_only()
         .tcp_nodelay(true)
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(64)
         .redirect(reqwest::redirect::Policy::limited(15));
     match proxy.mode {
@@ -188,6 +189,17 @@ fn fallbacks(h: &RequestHeaders) -> Vec<(bool, RequestHeaders)> {
 /// Ask the server about a file: real size, final URL after redirects,
 /// file name and whether it supports ranges (= resume + many connections).
 pub async fn probe(
+    client: &Client,
+    url: &str,
+    headers: &RequestHeaders,
+    default_ua: &str,
+) -> anyhow::Result<ProbeResult> {
+    tokio::time::timeout(Duration::from_secs(30), probe_inner(client, url, headers, default_ua))
+        .await
+        .map_err(|_| anyhow::anyhow!("connecting to server timed out"))?
+}
+
+async fn probe_inner(
     client: &Client,
     url: &str,
     headers: &RequestHeaders,

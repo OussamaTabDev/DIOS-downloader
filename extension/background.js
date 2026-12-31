@@ -388,6 +388,8 @@ async function clearTab(tabId) {
 
 const MEDIA_TYPE = /^(video|audio)\//i;
 const HLS_TYPE = /mpegurl/i;
+const AUDIO_EXT_RE = /\.(mp3|m4a|aac|ogg|opus|flac|wav|wave|aiff|aif|oga|weba|caf|amr)(?:[?#]|$)/i;
+const VIDEO_EXT_RE = /\.(mp4|m4v|mkv|webm|mov|avi|flv|ts|mpg|mpeg)(?:[?#]|$)/i;
 
 function headerMap(list) {
   const out = {};
@@ -395,12 +397,40 @@ function headerMap(list) {
   return out;
 }
 
+function extFromUrl(url) {
+  try {
+    const p = new URL(url).pathname;
+    const name = decodeURIComponent(p.split("/").pop() || "");
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function extFromDisposition(cd) {
+  if (!cd) return "";
+  const m = /filename\*?=(?:UTF-8''|"?)([^";\r\n]+)/i.exec(cd);
+  if (!m) return "";
+  try {
+    const name = decodeURIComponent(m[1].replace(/"/g, "").trim());
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function isGenericType(type) {
+  return !type || type === "application/octet-stream" || type === "binary/octet-stream" || type === "application/force-download";
+}
+
 async function addMedia(tabId, item) {
   const key = `media_${tabId}`;
   const current = (await chrome.storage.session.get(key))[key] || [];
   if (current.some((m) => m.url === item.url)) return;
   current.push(item);
-  while (current.length > 15) current.shift();
+  while (current.length > 25) current.shift();
   await chrome.storage.session.set({ [key]: current });
   pushToTab(tabId);
 }
@@ -413,8 +443,19 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (/googlevideo\.com/i.test(url)) return; // YouTube has its own handler below
     const h = headerMap(d.responseHeaders);
     const type = (h["content-type"] || "").toLowerCase();
+    const cd = h["content-disposition"] || "";
+    const dispositionExt = extFromDisposition(cd).toLowerCase();
     const isHls = HLS_TYPE.test(type) || /\.m3u8(\?|$)/i.test(url);
-    const isMedia = MEDIA_TYPE.test(type) && !type.includes("mp2t"); // skip HLS chunks
+    const isTypedMedia = MEDIA_TYPE.test(type) && !type.includes("mp2t"); // skip HLS chunks
+    const isOgg = type === "application/ogg";
+    const dispositionAudio = /^(mp3|m4a|aac|ogg|opus|flac|wav|wave|aiff|aif|oga|weba|caf|amr)$/i.test(dispositionExt);
+    const dispositionVideo = /^(mp4|m4v|mkv|webm|mov|avi|flv|ts|mpg|mpeg)$/i.test(dispositionExt);
+    const urlAudio = AUDIO_EXT_RE.test(url) || dispositionAudio;
+    const urlVideo = VIDEO_EXT_RE.test(url) || dispositionVideo;
+    const isAudioByExt = isGenericType(type) && urlAudio;
+    const isVideoByExt = isGenericType(type) && urlVideo;
+    const isBrowserMedia = d.type === "media"; // <audio>/<video> element request
+    const isMedia = isTypedMedia || isOgg || isAudioByExt || isVideoByExt || (isBrowserMedia && !HLS_TYPE.test(type) && !type.includes("mp2t"));
     if (!isHls && !isMedia) return;
     // byte-range pieces of a bigger stream can't be saved as a file
     if (/[?&](range|bytestart)=/i.test(url)) return;
@@ -423,13 +464,50 @@ chrome.webRequest.onHeadersReceived.addListener(
     const cr = /\/(\d+)\s*$/.exec(h["content-range"] || "");
     if (cr) size = Number(cr[1]);
     else if (h["content-length"]) size = Number(h["content-length"]);
-    if (isMedia && !type.startsWith("audio/") && size > 0 && size < 300 * 1024) return; // tiny video clips and ads
+
+    const kindIsAudio = (isTypedMedia && type.startsWith("audio/")) || isAudioByExt || (isOgg && /audio|oga|opus/.test(url)) || (isGenericType(type) && urlAudio);
+    const kindIsVideo = isMedia && !kindIsAudio;
+
+    // skip tiny video clips and ads; don't skip audio
+    if (kindIsVideo && !isHls && size > 0 && size < 300 * 1024) return;
+    // skip very tiny audio pings
+    if (kindIsAudio && size > 0 && size < 2048) return;
+
+    const extFromType = (() => {
+      if (isHls) return "ts";
+      if (isTypedMedia) {
+        const t = (type.split("/")[1] || "").split(";")[0].trim().toLowerCase();
+        if (t === "mpeg") return "mp3";
+        if (t === "x-matroska") return "mkv";
+        if (t === "quicktime") return "mov";
+        if (t === "x-m4a") return "m4a";
+        if (t === "x-wav" || t === "wave" || t === "vnd.wave") return "wav";
+        if (t === "mp4" && kindIsAudio) return "m4a";
+        return t;
+      }
+      if (isOgg) return "ogg";
+      return "";
+    })();
+    const urlExt = extFromUrl(url) || dispositionExt;
+    const ext = (urlExt || extFromType || (kindIsAudio ? "mp3" : "mp4")).replace(/[^a-z0-9]/g, "");
+
+    const cdName = (() => {
+      if (!cd) return "";
+      const m = /filename\*?=(?:UTF-8''|"?)([^";\r\n]+)/i.exec(cd);
+      if (!m) return "";
+      try {
+        return decodeURIComponent(m[1].replace(/"/g, "").trim()).slice(0, 180);
+      } catch {
+        return m[1].replace(/"/g, "").trim().slice(0, 180);
+      }
+    })();
 
     addMedia(d.tabId, {
       url,
-      type: isHls ? "HLS stream" : type.split(";")[0],
+      type: isHls ? "HLS stream" : (isTypedMedia || isOgg ? type.split(";")[0] : (kindIsAudio ? "audio/*" : "video/*")),
       size,
-      ext: isHls ? "ts" : (type.split("/")[1] || "mp4").split(";")[0].replace("x-matroska", "mkv").replace("mpeg", "mp3"),
+      ext,
+      name: cdName || undefined,
     });
   },
   { urls: ["<all_urls>"] },
@@ -600,16 +678,15 @@ async function resolveOneVideo(msg, tab) {
 // ---------------------------------------------------------------- tab lifecycle
 
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
-  if (!info.url) return;
+  const url = info.url || (info.status === "loading" ? (tab && tab.url) : null);
+  if (!url) return;
   const ytKey = `yt_${tabId}`;
   const { [ytKey]: yt } = await chrome.storage.session.get(ytKey);
-  const newId = videoIdOf(info.url);
-  if (yt && newId && yt.videoId === newId) return; // same video (e.g. timestamp change)
+  const newId = videoIdOf(url);
+  if (yt && newId && yt.videoId === newId) return; // same video (e.g. timestamp change / reload)
   seenStreams.delete(tabId);
-  const resKey = `res_${tabId}`;
-  const { [resKey]: res } = await chrome.storage.session.get(resKey);
-  if (info.status === "loading" || yt || res) await clearTab(tabId);
-  if (newId && isYoutube(info.url)) resolveYoutube(tabId, info.url);
+  await clearTab(tabId);
+  if (newId && isYoutube(url)) resolveYoutube(tabId, info.url || url);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   seenStreams.delete(tabId);

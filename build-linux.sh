@@ -9,8 +9,8 @@
 #
 # The window is a web view: it needs WebKitGTK 4.1 (most desktops have it).
 # Build:    sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev pkg-config
-# Run:      sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 xdg-desktop-portal
-# Fedora:   sudo dnf install webkit2gtk4.1 gtk3 xdg-desktop-portal   (build: webkit2gtk4.1-devel gtk3-devel openssl-devel)
+# Run:      sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 xdg-desktop-portal
+# Fedora:   sudo dnf install webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 xdg-desktop-portal   (build: webkit2gtk4.1-devel gtk3-devel openssl-devel)
 # Without WebKitGTK the interface opens in your default browser instead.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -110,11 +110,14 @@ Quick start
 
 Or run it directly:  ./Batiie
 
-Libraries the program needs (preinstalled on almost every desktop):
-  libxkbcommon, libfontconfig, libwayland-client (Wayland) or
-  X11 client libraries (X11), xdg-desktop-portal (file dialogs).
-  Debian/Ubuntu: sudo apt install libxkbcommon0 libfontconfig1 \
-                       libwayland-client0 xdg-desktop-portal
+Libraries the program needs (preinstalled on most desktops):
+  WebKitGTK 4.1 and GTK 3 for the window, plus a desktop portal for file dialogs.
+  Without WebKitGTK the interface opens in your default browser instead.
+
+  Debian/Ubuntu: sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 \
+                       libayatana-appindicator3-1 xdg-desktop-portal
+  Fedora:        sudo dnf install webkit2gtk4.1 gtk3 \
+                       libayatana-appindicator-gtk3 xdg-desktop-portal
 
 Browser extension
   Chrome/Edge : chrome://extensions > Developer mode > "Load unpacked" >

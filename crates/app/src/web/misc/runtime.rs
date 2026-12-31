@@ -1,17 +1,5 @@
 use crate::state::App;
-use batiie_engine::{DownloadId, TorrentSource};
-#[derive(Default)]
-pub struct MiscState {
-    pub refresh_id: Option<DownloadId>,
-    pub batch_text: String,
-    pub playlist: super::playlist::PlaylistHub,
-    pub grab: super::grab::GrabHub,
-    pub torrent: super::torrent::TorrentHub,
-    pub browsers: Vec<crate::browsers::Browser>,
-    pub update: std::sync::Arc<std::sync::Mutex<super::update::Shown>>,
-    /// the shut-down / sleep countdown: what, seconds left
-    pub power: Option<(batiie_engine::config::AfterDone, i32)>,
-}
+
 /// The clock of the program: completions, sounds, shut-down requests, the scheduler's
 /// countdown. The windows themselves are updated by their own live connection.
 pub fn spawn_ticker(app: std::sync::Arc<App>) {
@@ -26,7 +14,7 @@ pub fn spawn_ticker(app: std::sync::Arc<App>) {
             tick(&app);
             #[allow(clippy::manual_is_multiple_of)]
             if n % 4 == 0 {
-                super::progress::tick_countdown(&app);
+                crate::web::progress::tick_countdown(&app);
                 sample_speeds(&app);
             }
         }
@@ -62,11 +50,14 @@ fn sample_speeds(app: &App) {
 fn tick(app: &App) {
     use batiie_engine::{Event, Status};
     let early = app.add.lock().unwrap_or_else(|e| e.into_inner()).early_id();
+    let progress_window_mode = app.mgr.peek(|s| s.progress_mode <= 1);
     // a finished download closes its progress window; "Download complete" follows
     let finished: Vec<u64> = app.mgr.take_completed().into_iter().filter(|id| Some(*id) != early).collect();
     if let Some(&last) = finished.last() {
-        if app.mgr.peek(|s| s.show_complete_dialog) {
-            super::progress::show_complete(app, last);
+        // When the progress window is active, it's the only download window the user needs.
+        let show_complete = app.mgr.peek(|s| s.show_complete_dialog) && !progress_window_mode;
+        if show_complete {
+            crate::web::progress::show_complete(app, last);
         }
     }
     // a finished (or removed) download closes its progress window
@@ -74,15 +65,17 @@ fn tick(app: &App) {
     for id in open {
         let gone = match app.mgr.get(id) {
             None => true,
-            Some(v) => v.status == Status::Completed,
+            Some(v) => v.status == Status::Completed && !progress_window_mode,
         };
         if gone {
-            super::progress::close_window(app, id);
+            crate::web::progress::close_window(app, id);
         }
     }
     // finished downloads close the windows the shell opened too (they were not in the list above)
-    for &id in &finished {
-        super::progress::close_window(app, id);
+    if !progress_window_mode {
+        for &id in &finished {
+            crate::web::progress::close_window(app, id);
+        }
     }
     let events = app.mgr.take_events();
     if !events.is_empty() {
@@ -115,39 +108,9 @@ fn tick(app: &App) {
         }
     }
     if let Some(action) = app.mgr.take_power_request() {
-        super::progress::start_countdown(app, action);
+        crate::web::progress::start_countdown(app, action);
     }
     if app.mgr.take_exit_request() {
         app.shell(crate::state::ShellCmd::Quit);
     }
 }
-/// After an update: what is new; the first start: the browser add-in; otherwise a tip.
-pub fn first_run_dialogs(app: &App) {
-    let mut s = app.mgr.settings();
-    let now = env!("CARGO_PKG_VERSION");
-    if s.last_version != now {
-        // an empty last_version on a copy used before = an update from 1.0.3
-        let updated = if s.last_version.is_empty() { s.extension_prompted } else { true };
-        s.last_version = now.into();
-        let _ = app.mgr.set_settings(s);
-        if updated {
-            super::info::whats_new(app);
-        }
-    }
-    let mut s = app.mgr.settings();
-    if !s.extension_prompted {
-        // first start: help adding the browser extension
-        s.extension_prompted = true;
-        let _ = app.mgr.set_settings(s);
-        app.open("/dlg/browsers");
-    } else if s.show_tips {
-        super::info::show_tip(app, false);
-    }
-}
-pub fn open_torrent_add(app: &App, s: Option<TorrentSource>) {
-    super::torrent::open_add(app, s)
-}
-pub fn open_links(app: &App, l: crate::api::LinksRequest) {
-    super::grab::open_links(app, l)
-}
-pub use super::info::{properties_dialog, refresh_dialog, refresh_received};

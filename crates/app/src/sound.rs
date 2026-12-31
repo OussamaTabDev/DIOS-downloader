@@ -13,19 +13,21 @@ pub fn play(path: &str) {
 #[cfg(windows)]
 mod imp {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT};
 
     pub fn play(path: &str) {
         let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
-        unsafe {
-            PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
-        }
+        std::thread::spawn(move || unsafe {
+            // SND_SYNC (default): keep the buffer alive for the whole playback.
+            PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), SND_FILENAME | SND_NODEFAULT);
+        });
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use std::process::{Command, Stdio};
+    use std::time::Duration;
 
     /// Linux has no single sound API every desktop ships: hand the .wav to
     /// the first player that exists (PipeWire > PulseAudio > ALSA), detached.
@@ -40,12 +42,30 @@ mod imp {
                 .unwrap_or(false)
             {
                 let mut cmd = Command::new(player);
-                cmd.arg(path).stdout(Stdio::null()).stderr(Stdio::null());
+                cmd.arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                 if player == "ffplay" {
-                    cmd.arg("-nodsp").arg("-autoexit").arg("-loglevel").arg("quiet");
+                    cmd.arg("-autoexit").arg("-loglevel").arg("quiet").arg("-nodisp");
                 }
-                if cmd.spawn().is_ok() {
-                    return;
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        // If the player exits immediately with an error, try the next one.
+                        std::thread::sleep(Duration::from_millis(40));
+                        match child.try_wait() {
+                            Ok(Some(status)) if !status.success() => continue,
+                            Ok(Some(_)) => return,
+                            Ok(None) => {
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                });
+                                return;
+                            }
+                            Err(_) => {
+                                let _ = child.wait();
+                                continue;
+                            }
+                        }
+                    }
+                    Err(_) => continue,
                 }
             }
         }

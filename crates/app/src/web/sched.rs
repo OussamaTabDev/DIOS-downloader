@@ -132,7 +132,7 @@ fn pane_markup(app: &App, qid: u64) -> Markup {
                         (field(&t("Save all files of this queue to"), html! {
                             div class="pathbox" id="p-qfolder" {
                                 input class="in" type="text" name="folder" value=(q.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default()) placeholder=(t("automatic (by file type)")) autocomplete="off" spellcheck="false";
-                                button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-qfolder input" hx-target="#p-qfolder input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) }
+                                button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-qfolder input" hx-target="#p-qfolder input" hx-swap="outerHTML" hx-vals=(format!(r#"{{"name":"folder","__placeholder":"{}"}}"#, t("automatic (by file type)").replace('"', "\\\""))) { (icon("folder")) }
                             }
                         }))
                         (check("open_when_done", &t("Open each file when it has finished downloading"), q.open_when_done))

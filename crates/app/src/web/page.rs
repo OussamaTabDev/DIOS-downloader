@@ -497,7 +497,7 @@ pub fn list_body(snap: &Snap) -> Markup {
                 img class="empty-logo logo-dark" src="/static/logo-dark.svg" alt="";
                 @if !snap.search.is_empty() {
                     p { (tf("Nothing matches “{}”.", &[&snap.search])) }
-                    button type="button" class="btn" data-clear="#q" { (t("Clear filter")) }
+                    button type="button" class="btn" data-clear="#q" hx-post="/search" hx-vals=r#"{"q":""}"# hx-swap="none" { (t("Clear filter")) }
                 } @else {
                     @for line in t("No downloads yet.\nPaste a link, choose Add URL, or send a download from your browser.").lines() { p { (line) } }
                     div class="empty-acts" {
@@ -590,7 +590,7 @@ pub fn diff(app: &App, c: &mut Cache) -> String {
     // the look (theme, text size, language direction) – changes now and then
     let look = look_attrs(&snap.s);
     if look != c.look {
-        out.push_str(&format!(r#"<div id="look" hx-swap-oob="true" data-look="{}"></div>"#, look));
+        out.push_str(&format!(r#"<div id="look" hx-swap-oob="true" data-look="{}" hidden></div>"#, look));
         c.look = look;
     }
 
@@ -640,7 +640,7 @@ pub fn diff(app: &App, c: &mut Cache) -> String {
     let speed: f64 = snap.all.iter().map(|v| v.speed).sum();
     let title = if running > 0 { format!("{}/s · Batiie", fmt_size(speed as u64)) } else { "Batiie".into() };
     if title != c.title {
-        out.push_str(&format!(r#"<div id="title" hx-swap-oob="true" data-title="{}"></div>"#, maud::html! { (title) }.into_string()));
+        out.push_str(&format!(r#"<div id="title" hx-swap-oob="true" data-title="{}" hidden></div>"#, maud::html! { (title) }.into_string()));
         app.shell(crate::state::ShellCmd::Title(title.clone()));
         c.title = title;
     }
@@ -732,6 +732,10 @@ pub fn document(app: &App) -> Markup {
                 @if !s.background_image.is_empty() { div class="bgimg" style="background-image:url(/bg)" {} }
                 div id="app" class="app" {
                     div id="menubar" class="menubar" role="menubar" {
+                        button type="button" id="category-toggle" class="category-toggle" aria-controls="sidebar" aria-expanded="false" aria-label=(t("Categories")) title=(t("Categories")) {
+                            (icon("list"))
+                            span { (t("Categories")) }
+                        }
                         button type="button" class="brand" title=(t("About Batiie")) aria-label=(t("About Batiie")) hx-get="/dlg/about" hx-target="#modal-host" hx-swap="beforeend" {
                             img class="logo-light" src="/static/logo.svg" alt="";
                             img class="logo-dark" src="/static/logo-dark.svg" alt="";
@@ -741,6 +745,15 @@ pub fn document(app: &App) -> Markup {
                             button type="button" class="mt" role="menuitem" data-menu=(k) aria-haspopup="true" aria-expanded="false" hx-get=(format!("/menu/{k}")) hx-target="#menu-drop" hx-swap="innerHTML" { (t(label)) }
                         }
                         span class="mb-sp" {}
+                        div class="searchbox" role="search" {
+                            (icon("search"))
+                            input id="q" name="q" type="search"
+                                placeholder=(t("Filter the list…"))
+                                value=(snap.search.clone())
+                                autocomplete="off" spellcheck="false"
+                                aria-label=(t("Filter the list…"))
+                                hx-post="/search" hx-trigger="input changed delay:300ms, search" hx-swap="none";
+                        }
                     }
                     div id="toolbar" class="toolbar" { (toolbar(&snap)) }
                     div class="main" {
@@ -771,7 +784,12 @@ pub fn document(app: &App) -> Markup {
                 div id="title" hidden {}
                 div id="sink" hx-ext="sse" sse-connect="/events" sse-swap="ui,batiie-open,batiie-alert,batiie-toast,batiie-close" hx-swap="none" hidden {}
                 (PreEscaped(format!(r#"<script type="application/json" id="batiie-boot">{}</script>"#, serde_json::json!({
-                    "close": t("Close"), "ok": t("OK"), "cancel": t("Cancel"), "notice": "Batiie"
+                    "close": t("Close"),
+                    "ok": t("OK"),
+                    "cancel": t("Cancel"),
+                    "notice": "Batiie",
+                    "copied": t("Copied"),
+                    "onlyTorrent": t("Only .torrent files can be dropped on the window")
                 }))))
             }
         }

@@ -32,8 +32,8 @@ pub enum ShellCmd {
     Close(String),
     /// the page of a window says something (`close`, `title:…`)
     Ipc(String, String),
-    /// a window did not answer its close request: close it now
-    ForceClose(String),
+    /// a window did not answer its close request: close it now (label, slot generation)
+    ForceClose(String, u64),
     /// bring the window to the front (restore it from the tray)
     Show,
     /// hide the window (the program keeps running in the tray)
@@ -113,7 +113,6 @@ pub struct App {
     pub bus: broadcast::Sender<Push>,
     pub shell: Mutex<Sender<ShellCmd>>,
     pub add: Mutex<crate::web::add::AddHub>,
-    pub misc: Mutex<crate::web::misc::MiscState>,
     pub clip_last: Mutex<String>,
     pub started: std::time::Instant,
     /// windows of their own are available (the native web view runs)
@@ -130,6 +129,16 @@ pub struct App {
     pub me: Mutex<std::sync::Weak<App>>,
     /// messages for a page that is not connected yet (start-up)
     pub pending: Mutex<Vec<Push>>,
+    /// a tray icon exists, so the main window can be hidden and restored
+    pub has_tray: bool,
+}
+
+type NativeAlert = fn(&App, &str);
+static NATIVE_ALERT: std::sync::OnceLock<NativeAlert> = std::sync::OnceLock::new();
+
+/// The web layer registers how to present an alert as a native window (windowed mode).
+pub fn install_native_alert(f: NativeAlert) {
+    let _ = NATIVE_ALERT.set(f);
 }
 
 impl App {
@@ -149,10 +158,12 @@ impl App {
     pub fn alert(&self, text: impl Into<String>) {
         let text = text.into();
         if self.windowed.load(std::sync::atomic::Ordering::Relaxed) {
-            crate::web::windows::open_alert(self, &text);
-        } else {
-            self.push(Push::Alert(text));
+            if let Some(show) = NATIVE_ALERT.get() {
+                show(self, &text);
+                return;
+            }
         }
+        self.push(Push::Alert(text));
     }
 
     pub fn toast(&self, text: impl Into<String>) {
@@ -167,6 +178,21 @@ impl App {
         if let Ok(s) = self.shell.lock() {
             let _ = s.send(c);
         }
+    }
+
+    /// Bring the main window to the front and keep the hidden state in sync.
+    pub fn show_main(&self) {
+        self.ui().hidden = false;
+        self.shell(ShellCmd::Show);
+    }
+
+    /// Hide the main window only when a tray icon can restore it.
+    pub fn hide_main(&self) {
+        if !self.has_tray {
+            return;
+        }
+        self.ui().hidden = true;
+        self.shell(ShellCmd::Hide);
     }
 }
 

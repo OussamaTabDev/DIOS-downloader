@@ -123,6 +123,7 @@ body.popup { width: 390px; min-height: 280px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .section-head h1, .section-head h2 { margin: 0; font-size: 14px; font-weight: 700; }
 .section-head p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.section-actions { display: inline-flex; align-items: center; gap: 8px; }
 .media-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .filters { display: flex; gap: 5px; margin: 12px 0 10px; }
 .filter {

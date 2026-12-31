@@ -21,6 +21,8 @@ use maud::{html, Markup, PreEscaped};
 use std::sync::atomic::Ordering;
 
 pub fn routes(r: Router<Shared>) -> Router<Shared> {
+    // windowed alerts are rendered here, but state.rs only holds the hook
+    crate::state::install_native_alert(open_alert);
     r.route("/w/dlg/{label}", get(dialog_page))
 }
 

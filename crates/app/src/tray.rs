@@ -16,6 +16,7 @@ pub enum TrayAction {
 #[cfg(windows)]
 mod imp {
     use super::TrayAction;
+    use crate::i18n::t;
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -28,15 +29,15 @@ mod imp {
     impl Tray {
         pub fn new() -> Option<Tray> {
             let menu = Menu::new();
-            let show = MenuItem::new("Restore Batiie", true, None);
-            let add = MenuItem::new("Add new download…", true, None);
-            let resume = MenuItem::new("Resume all downloads", true, None);
-            let stop = MenuItem::new("Stop all downloads", true, None);
-            let limiter = CheckMenuItem::new("Speed Limiter", true, false, None);
-            let sched = MenuItem::new("Scheduler…", true, None);
-            let options = MenuItem::new("Options…", true, None);
-            let about = MenuItem::new("About", true, None);
-            let exit = MenuItem::new("Exit", true, None);
+            let show = MenuItem::new(&t("Restore Batiie"), true, None);
+            let add = MenuItem::new(&t("Add new download…"), true, None);
+            let resume = MenuItem::new(&t("Resume all downloads"), true, None);
+            let stop = MenuItem::new(&t("Stop all downloads"), true, None);
+            let limiter = CheckMenuItem::new(&t("Speed Limiter"), true, false, None);
+            let sched = MenuItem::new(&t("Scheduler…"), true, None);
+            let options = MenuItem::new(&t("Options…"), true, None);
+            let about = MenuItem::new(&t("About"), true, None);
+            let exit = MenuItem::new(&t("Exit"), true, None);
             menu.append(&show).ok()?;
             menu.append(&PredefinedMenuItem::separator()).ok()?;
             menu.append(&add).ok()?;
@@ -105,6 +106,7 @@ mod imp {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use super::TrayAction;
+    use crate::i18n::t;
     use ksni::blocking::{Handle, TrayMethods};
     use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
     use std::cell::Cell;
@@ -157,24 +159,24 @@ mod imp {
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             vec![
-                Self::entry("Restore Batiie", || TrayAction::Show),
+                Self::entry(&t("Restore Batiie"), || TrayAction::Show),
                 MenuItem::Separator,
-                Self::entry("Add new download…", || TrayAction::AddUrl),
-                Self::entry("Resume all downloads", || TrayAction::ResumeAll),
-                Self::entry("Stop all downloads", || TrayAction::StopAll),
+                Self::entry(&t("Add new download…"), || TrayAction::AddUrl),
+                Self::entry(&t("Resume all downloads"), || TrayAction::ResumeAll),
+                Self::entry(&t("Stop all downloads"), || TrayAction::StopAll),
                 MenuItem::Separator,
                 CheckmarkItem {
-                    label: "Speed Limiter".into(),
+                    label: t("Speed Limiter"),
                     checked: self.limiter,
-                    activate: Box::new(|t: &mut BatiieTray| t.push(TrayAction::ToggleLimiter)),
+                    activate: Box::new(|tray: &mut BatiieTray| tray.push(TrayAction::ToggleLimiter)),
                     ..Default::default()
                 }
                 .into(),
-                Self::entry("Scheduler…", || TrayAction::Scheduler),
-                Self::entry("Options…", || TrayAction::Options),
+                Self::entry(&t("Scheduler…"), || TrayAction::Scheduler),
+                Self::entry(&t("Options…"), || TrayAction::Options),
                 MenuItem::Separator,
-                Self::entry("About", || TrayAction::About),
-                Self::entry("Exit", || TrayAction::Exit),
+                Self::entry(&t("About"), || TrayAction::About),
+                Self::entry(&t("Exit"), || TrayAction::Exit),
             ]
         }
     }

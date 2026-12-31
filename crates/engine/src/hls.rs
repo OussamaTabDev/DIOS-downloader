@@ -5,7 +5,7 @@
 //! purpose. Live streams (no #EXT-X-ENDLIST) are refused too.
 
 use crate::http::{request, ConnGuard, Progress, Shared};
-use crate::http_download::Cancelled;
+use crate::cancel::Cancelled;
 use crate::model::RequestHeaders;
 use anyhow::{anyhow, bail, Context};
 use std::collections::HashMap;
@@ -44,18 +44,38 @@ fn decrypt(key: &[u8], iv: &[u8; 16], data: &mut Vec<u8>) -> anyhow::Result<()> 
     Ok(())
 }
 
-async fn fetch_bytes(shared: &Shared, job: &HlsJob, url: &str) -> anyhow::Result<Vec<u8>> {
-    let resp = request(&shared.client(), url, &job.headers, &job.user_agent)
-        .send()
-        .await?;
+async fn fetch_bytes(
+    shared: &Shared,
+    job: &HlsJob,
+    url: &str,
+    max_bytes: usize,
+    read_timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(30),
+        request(&shared.client(), url, &job.headers, &job.user_agent).send(),
+    )
+    .await
+    .map_err(|_| anyhow!("request timed out for {url}"))??;
     if !resp.status().is_success() {
         bail!("HTTP {} for {}", resp.status().as_u16(), url);
     }
-    Ok(resp.bytes().await?.to_vec())
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            bail!("response too large for {url}");
+        }
+    }
+    let bytes = tokio::time::timeout(read_timeout, resp.bytes())
+        .await
+        .map_err(|_| anyhow!("reading response timed out for {url}"))??;
+    if bytes.len() > max_bytes {
+        bail!("response too large for {url}");
+    }
+    Ok(bytes.to_vec())
 }
 
 async fn fetch_text(shared: &Shared, job: &HlsJob, url: &str) -> anyhow::Result<String> {
-    let b = fetch_bytes(shared, job, url).await?;
+    let b = fetch_bytes(shared, job, url, 2 * 1024 * 1024, Duration::from_secs(30)).await?;
     Ok(String::from_utf8_lossy(&b).into_owned())
 }
 
@@ -72,13 +92,19 @@ pub async fn run(
     let job = Arc::new(job);
     // 1. playlist (follow a master playlist to its best quality)
     let mut url = job.url.clone();
-    let mut text = fetch_text(&shared, &job, &url).await.context("could not load playlist")?;
+    let mut text = tokio::select! {
+        r = fetch_text(&shared, &job, &url) => r.context("could not load playlist")?,
+        _ = cancel.cancelled() => return Err(Cancelled.into()),
+    };
     if !text.trim_start().starts_with("#EXTM3U") {
         bail!("not a valid HLS playlist");
     }
     if text.contains("#EXT-X-STREAM-INF") {
         url = best_variant(&url, &text)?.ok_or_else(|| anyhow!("no video variant found"))?;
-        text = fetch_text(&shared, &job, &url).await?;
+        text = tokio::select! {
+            r = fetch_text(&shared, &job, &url) => r?,
+            _ = cancel.cancelled() => return Err(Cancelled.into()),
+        };
     }
     let playlist = parse_media(&url, &text)?;
     if !playlist.ended {
@@ -94,7 +120,13 @@ pub async fn run(
     for p in &playlist.parts {
         if let Some(k) = &p.key {
             if !keys.contains_key(&k.uri) {
-                let bytes = fetch_bytes(&shared, &job, &k.uri).await.context("could not load key")?;
+                if cancel.is_cancelled() {
+                    return Err(Cancelled.into());
+                }
+                let bytes = tokio::select! {
+                    r = fetch_bytes(&shared, &job, &k.uri, 64 * 1024, Duration::from_secs(30)) => r.context("could not load key")?,
+                    _ = cancel.cancelled() => return Err(Cancelled.into()),
+                };
                 keys.insert(k.uri.clone(), bytes);
             }
         }
@@ -143,7 +175,7 @@ pub async fn run(
                 loop {
                     let fut = async {
                         let _g = ConnGuard::new(&progress);
-                        let mut data = fetch_bytes(&shared, &job, &parts[i].url).await?;
+                        let mut data = fetch_bytes(&shared, &job, &parts[i].url, 256 * 1024 * 1024, Duration::from_secs(300)).await?;
                         shared.limiter.acquire(data.len()).await;
                         job.limiter.acquire(data.len()).await;
                         if let Some(k) = &parts[i].key {
@@ -198,14 +230,27 @@ pub async fn run(
     }
 
     // 4. join everything into one file
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     progress.assembling.store(true, Ordering::Relaxed);
     let init = match &playlist.init_url {
-        Some(u) => Some(fetch_bytes(&shared, &job, u).await?),
+        Some(u) => Some(tokio::select! {
+            r = fetch_bytes(&shared, &job, u, 64 * 1024 * 1024, Duration::from_secs(120)) => r?,
+            _ = cancel.cancelled() => {
+                progress.assembling.store(false, Ordering::Relaxed);
+                return Err(Cancelled.into());
+            }
+        }),
         None => None,
     };
+    if cancel.is_cancelled() {
+        progress.assembling.store(false, Ordering::Relaxed);
+        return Err(Cancelled.into());
+    }
     let temp_dir = job.temp_dir.clone();
     let output = job.output.clone();
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+    let merge = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&output)?);
         if let Some(init) = init {
             out.write_all(&init)?;
@@ -215,11 +260,15 @@ pub async fn run(
             std::io::copy(&mut f, &mut out)?;
         }
         out.flush()?;
-        drop(out);
-        let _ = std::fs::remove_dir_all(&temp_dir);
+        out.get_ref().sync_all().ok();
         Ok(())
-    })
-    .await??;
+    });
+    let merged = merge.await.map_err(|e| anyhow!("merge task crashed: {e}"))?;
     progress.assembling.store(false, Ordering::Relaxed);
+    merged?;
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
+    // Temp dir is kept until the manager confirms the final output is in place.
     Ok(())
 }

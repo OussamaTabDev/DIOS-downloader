@@ -63,6 +63,26 @@ pub fn all_finished(segs: &[Segment]) -> bool {
     segs.iter().all(|s| s.is_finished())
 }
 
+/// Basic consistency check for resuming a segmented download.
+pub fn valid_for_total(segs: &[Segment], total: u64) -> bool {
+    if segs.is_empty() {
+        return false;
+    }
+    let mut sorted: Vec<(u64, u64, u64)> = segs.iter().map(|s| (s.start, s.pos, s.end)).collect();
+    sorted.sort_by_key(|(start, _, _)| *start);
+    let mut expected = 0u64;
+    for (start, pos, end) in sorted {
+        if start != expected || end < start || pos < start || pos > end {
+            return false;
+        }
+        if end > total {
+            return false;
+        }
+        expected = end;
+    }
+    expected == total
+}
+
 /// Give a free connection something to do. First it takes any unfinished
 /// segment nobody is working on (e.g. after resume); otherwise it splits the
 /// active segment with the most remaining bytes. Returns the segment index

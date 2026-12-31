@@ -31,12 +31,15 @@ fn main() -> anyhow::Result<()> {
 
     // One instance only: if the port is taken by us, bring that one to front.
     let server = match api::bind(port) {
-        Ok(s) => Some(s),
-        Err(_) => {
+        Ok(s) => s,
+        Err(e) => {
             if api::notify_existing(port, torrent_arg.as_deref()) {
                 return Ok(());
             }
-            None
+            anyhow::bail!(
+                "port {port} is already in use by another program (not Batiie). \
+Close the other program or change the browser port in settings, then start Batiie again. ({e})"
+            );
         }
     };
 
@@ -49,19 +52,29 @@ fn main() -> anyhow::Result<()> {
     i18n::apply(i18n::effective(&mgr.settings().language));
 
     // an installation of the old name ("DIOS Downloader") keeps its start-with-Windows entry
-    autostart::migrate_old_name();
+    let old_autostart_enabled = autostart::migrate_old_name();
 
     // first run: start with Windows, like other download managers
     {
         let mut s = mgr.settings();
         if !s.autostart_set {
-            // the installer already asked; a copy run without it starts with Windows
-            if !autostart::installed_by_setup() {
+            // the installer already asked; a copy run without it starts with Windows.
+            // preserve prior state when upgrading from the old "DIOS Downloader" name
+            let upgraded = old_autostart_enabled || s.extension_prompted || !s.last_version.is_empty();
+            let should_enable = if old_autostart_enabled {
+                true
+            } else if upgraded {
+                false
+            } else {
+                !autostart::installed_by_setup()
+            };
+            if should_enable {
                 autostart::set(true);
             }
             s.autostart_set = true;
             let _ = mgr.set_settings(s);
         }
+        // already configured: never re-enable because of a stale old entry
     }
 
     let tray = tray::Tray::new();
@@ -84,7 +97,6 @@ fn main() -> anyhow::Result<()> {
         bus,
         shell: Mutex::new(shell_tx),
         add: Mutex::new(Default::default()),
-        misc: Mutex::new(Default::default()),
         clip_last: Mutex::new(String::new()),
         started: std::time::Instant::now(),
         windowed: std::sync::atomic::AtomicBool::new(false),
@@ -95,6 +107,7 @@ fn main() -> anyhow::Result<()> {
         wake: tokio::sync::Notify::new(),
         me: Mutex::new(std::sync::Weak::new()),
         pending: Mutex::new(Vec::new()),
+        has_tray,
     });
     *app.me.lock().unwrap() = Arc::downgrade(&app);
     // test hook: dialogs are kept as window pages (but no window opens)
@@ -117,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ---------------------------------------------------------------- browser add-in + clipboard
-    if let Some(server) = server {
+    {
         let cfg_mgr = mgr.clone();
         let app2 = app.clone();
         api::serve(server, move || api::config_json(&cfg_mgr.settings()), move |event| web::actions::handle_api(&app2, event));
@@ -134,10 +147,10 @@ fn main() -> anyhow::Result<()> {
     // opened with a .torrent file or a magnet link: the "Add torrent" window comes up
     // (not when the app starts quietly next to the clock)
     let quiet = background && has_tray;
+    if let Some(source) = torrent_arg.as_deref().and_then(web::actions::torrent_source_of) {
+        web::misc::open_torrent_add(&app, Some(source));
+    }
     if !quiet {
-        if let Some(source) = torrent_arg.as_deref().and_then(web::actions::torrent_source_of) {
-            web::misc::open_torrent_add(&app, Some(source));
-        }
         web::misc::first_run_dialogs(&app);
     }
 

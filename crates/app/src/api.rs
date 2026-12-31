@@ -152,8 +152,10 @@ pub fn notify_existing(port: u16, torrent: Option<&str>) -> bool {
         return false;
     }
     let mut buf = String::new();
-    let _ = s.read_to_string(&mut buf);
-    buf.contains("Batiie") || buf.starts_with("HTTP/1.1 200")
+    let _ = (&s).take(64 * 1024).read_to_string(&mut buf);
+    // Only treat as Batiie when the expected endpoint answered with Batiie's own marker.
+    // A generic HTTP 200 from another local service must not be mistaken for us.
+    buf.starts_with("HTTP/1.1 200") && buf.contains(r#""app":"Batiie""#)
 }
 
 pub fn serve(

@@ -21,9 +21,14 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/dlg/batch/ok", post(ok))
 }
 
+fn batch_text() -> &'static std::sync::Mutex<String> {
+    static TEXT: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
+
 /// Open the window with these links in it (pasted text, a drop).
 pub fn open_with(app: &App, text: String) {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).batch_text = text;
+    *batch_text().lock().unwrap_or_else(|e| e.into_inner()) = text;
     app.open("/dlg/batch");
 }
 
@@ -92,7 +97,7 @@ fn preview_box(text: &str) -> Markup {
 }
 
 async fn open_dialog(State(app): State<Shared>) -> Response {
-    let text = std::mem::take(&mut app.misc.lock().unwrap_or_else(|e| e.into_inner()).batch_text);
+    let text = std::mem::take(&mut *batch_text().lock().unwrap_or_else(|e| e.into_inner()));
     let s = app.mgr.settings();
     let view = app.ui().view.clone();
     let current = view.strip_prefix("queue:").and_then(|q| q.parse::<u64>().ok()).unwrap_or(MAIN_QUEUE);
@@ -113,6 +118,7 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                         (hint(&t("Paste the links, one per line. They download one after another in the queue you choose.")))
                         textarea id="blinks" class="in mono" name="links" rows="9" spellcheck="false" placeholder="https://" aria-label=(t("Links, one per line")) { (extract_links(&text).join("\n")) }
                         div class="row-flex batch-paste" {
+                            button type="button" class="btn sm" hx-post="/dlg/batch/paste" hx-include="#blinks" hx-target="#blinks" hx-swap="outerHTML" { (icon("copy")) (t("Paste")) }
                             span class="hint" { (t("Only http:// and https:// links are added.")) }
                         }
                     }
@@ -136,7 +142,7 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                         (field(&t("Save all to"), html! {
                             div class="pathbox" id="p-folder" {
                                 input class="in" type="text" name="folder" placeholder=(t("automatic (by file type)")) autocomplete="off" spellcheck="false";
-                                button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-folder input" hx-target="#p-folder input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) }
+                                button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-folder input" hx-target="#p-folder input" hx-swap="outerHTML" hx-vals=(format!(r#"{{"name":"folder","__placeholder":"{}"}}"#, t("automatic (by file type)").replace('"', "\\\""))) { (icon("folder")) }
                             }
                         }))
                         (check("start", &t("Start the queue now"), true))

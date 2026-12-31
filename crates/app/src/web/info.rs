@@ -391,7 +391,7 @@ pub fn category_form(app: &App, name: &str) -> Option<Markup> {
                     (field(&t("Save files to"), html! {
                         div class="pathbox" id="p-cat-folder" {
                             input class="in" type="text" name="folder" value=(folder) placeholder=(tf("automatic (Downloads\\{})", &[&nm])) autocomplete="off" spellcheck="false";
-                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-cat-folder input" hx-target="#p-cat-folder input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) }
+                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-cat-folder input" hx-target="#p-cat-folder input" hx-swap="outerHTML" hx-vals=(format!(r#"{{"name":"folder","__placeholder":"{}"}}"#, tf("automatic (Downloads\\{})", &[&nm]).replace('\\', "\\\\").replace('"', "\\\""))) { (icon("folder")) }
                         }
                     }))
                     (hint(&t("Files with these extensions, or from these sites, are put into this category and saved to its folder.")))
@@ -646,21 +646,36 @@ async fn about_dialog() -> Response {
 
 // ---------------------------------------------------------------- refresh download address
 
+fn refresh_state() -> &'static std::sync::Mutex<Option<DownloadId>> {
+    static WAITING: std::sync::OnceLock<std::sync::Mutex<Option<DownloadId>>> = std::sync::OnceLock::new();
+    WAITING.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub fn refresh_waiting() -> Option<DownloadId> {
+    *refresh_state().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_refresh_waiting(id: Option<DownloadId>) {
+    *refresh_state().lock().unwrap_or_else(|e| e.into_inner()) = id;
+}
+
 pub fn refresh_dialog(app: &App, id: DownloadId) -> Response {
     let Some(v) = app.mgr.get(id) else { return done(app) };
     if matches!(v.status, Status::Completed | Status::Missing) {
         return done(app);
     }
     app.mgr.pause(id);
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).refresh_id = Some(id);
+    set_refresh_waiting(Some(id));
     let page = v.parent_page.clone().unwrap_or_default();
+    let stop = format!("/dlg/refresh/stop?id={id}");
     modal(dialog(
         "d-refresh",
         &t("Refresh download address"),
         "",
-        Some("/dlg/refresh/stop"),
+        Some(&stop),
         html! {
             form hx-post="/dlg/refresh/use" hx-swap="none" {
+                input type="hidden" name="id" value=(id.to_string());
                 div class="dlg-body" {
                     div class="big-name" { (v.file_name) }
                     p class="sel-text" style="margin:0;white-space:pre-line" { (t("1. Open the web page where you got this file.\n2. Click the download link there again (or start the video).\n3. Batiie takes the new address and continues from where it stopped.")) }
@@ -669,11 +684,12 @@ pub fn refresh_dialog(app: &App, id: DownloadId) -> Response {
                     }
                     div class="row-flex" style="color:var(--accent)" { span class="spin" {} (t("Waiting for the new address from the browser…")) }
                     (field(&t("Or paste the new address here:"), html! { input class="in" type="text" name="url" placeholder=(t("https://…")) autocomplete="off" spellcheck="false"; }))
+                    div id="refresh-msg" {}
                 }
                 (footer(html! {
                     span class="sp" {}
                     (primary(&t("Use it")))
-                    button type="button" class="btn" hx-post="/dlg/refresh/stop" hx-swap="none" { (t("Stop waiting")) }
+                    button type="button" class="btn" hx-post=(stop) hx-swap="none" { (t("Stop waiting")) }
                 }))
             }
         },
@@ -686,7 +702,10 @@ async fn refresh_dialog_route(State(app): State<Shared>, Path(id): Path<Download
 
 /// The browser sent a download while we were waiting for a new address.
 pub fn refresh_received(app: &App, id: DownloadId, url: &str, headers: RequestHeaders) {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).refresh_id = None;
+    if refresh_waiting() != Some(id) {
+        return;
+    }
+    set_refresh_waiting(None);
     app.push(crate::state::Push::Close("d-refresh".into()));
     app.mgr.set_url(id, url, Some(headers));
     app.mgr.start(id);
@@ -694,19 +713,27 @@ pub fn refresh_received(app: &App, id: DownloadId, url: &str, headers: RequestHe
 }
 
 async fn refresh_use(State(app): State<Shared>, Form(p): Params) -> Response {
-    let url = get(&p, "url");
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    let Some(id) = get(&p, "id").parse::<DownloadId>().ok() else {
         return done(&app);
+    };
+    if refresh_waiting() != Some(id) {
+        return closing(&app, "d-refresh");
     }
-    let id = app.misc.lock().unwrap_or_else(|e| e.into_inner()).refresh_id;
-    if let Some(id) = id {
-        refresh_received(&app, id, &url, app.mgr.headers_of(id).unwrap_or_default());
+    let url = get(&p, "url");
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url::Url::parse(&url).is_err() {
+        let mut r = html! { div id="refresh-msg" hx-swap-oob="true" { (msg_err(&t("Please enter a valid http:// or https:// address"))) } }.into_response();
+        *r.status_mut() = axum::http::StatusCode::OK;
+        return r;
     }
+    refresh_received(&app, id, &url, app.mgr.headers_of(id).unwrap_or_default());
     closing(&app, "d-refresh")
 }
 
-async fn refresh_stop(State(app): State<Shared>) -> Response {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner()).refresh_id = None;
+async fn refresh_stop(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let id = q.get("id").and_then(|v| v.parse::<DownloadId>().ok());
+    if refresh_waiting() == id {
+        set_refresh_waiting(None);
+    }
     closing(&app, "d-refresh")
 }
 

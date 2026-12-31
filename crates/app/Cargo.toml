@@ -21,7 +21,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 maud = { version = "0.27", features = ["axum"] }
 rand = "0.8"
 
-tiny_http = "0.12"   # the browser add-in's API (api.rs)
+tiny_http = "0.12.2"   # the browser add-in's API (api.rs)
 arboard = { version = "3", default-features = false }
 rfd = "0.15"
 open = "5"

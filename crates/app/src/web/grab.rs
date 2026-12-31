@@ -60,8 +60,11 @@ pub struct GrabHub {
     progress_text: String,
 }
 
-fn hub(app: &App) -> std::sync::MutexGuard<'_, super::misc::MiscState> {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner())
+fn hub() -> std::sync::MutexGuard<'static, GrabHub> {
+    static HUB: std::sync::OnceLock<std::sync::Mutex<GrabHub>> = std::sync::OnceLock::new();
+    HUB.get_or_init(|| std::sync::Mutex::new(GrabHub::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn item_from(url: &str, text: &str, page: &str) -> Item {
@@ -146,9 +149,8 @@ fn reset(g: &mut GrabHub, links_mode: bool) {
 /// "Download all links with Batiie" from the browser.
 pub fn open_links(app: &App, l: crate::api::LinksRequest) {
     {
-        let mut m = hub(app);
-        let g = &mut m.grab;
-        reset(g, true);
+        let mut g = hub();
+        reset(&mut g, true);
         g.headers = RequestHeaders {
             referer: (!l.page.is_empty()).then(|| l.page.clone()),
             cookies: l.cookies.clone(),
@@ -163,7 +165,7 @@ pub fn open_links(app: &App, l: crate::api::LinksRequest) {
         }
         g.start_url = l.page.clone();
     }
-    app.shell(crate::state::ShellCmd::Show);
+    app.show_main();
     app.open("/dlg/grabber?links=1");
 }
 
@@ -171,16 +173,15 @@ async fn open_dialog(State(app): State<Shared>, Query(q): Query<HashMap<String, 
     let s = app.mgr.settings();
     let links_mode = q.contains_key("links");
     {
-        let mut m = hub(&app);
+        let mut g = hub();
         // opened again from the menu while it is open: it stays as it is
-        if !links_mode && (m.grab.exploring || !m.grab.all.is_empty()) && !m.grab.links_mode {
+        if !links_mode && (g.exploring || !g.all.is_empty()) && !g.links_mode {
             // keep the earlier results
         } else if !links_mode {
-            reset(&mut m.grab, false);
+            reset(&mut g, false);
         }
     }
-    let m = hub(&app);
-    let g = &m.grab;
+    let g = hub();
     let queues: Vec<(String, String)> = s.queues.iter().map(|q| (q.id.to_string(), q.name.clone())).collect();
     let templates = opts(&["All files (not web pages)", "All images", "All videos", "All music / audio", "Archives and programs", "Documents (PDF, Office)", "Custom file types"]);
     let types = templates.clone();
@@ -211,19 +212,19 @@ async fn open_dialog(State(app): State<Shared>, Query(q): Query<HashMap<String, 
                         (check("other_sites", &t("Also explore other sites"), false))
                         (check("no_parent", &t("Stay inside the start folder"), false))
                     }
-                    (status_markup(g, false)) }
+                    (status_markup(&g, false)) }
                 }
                 div class="row-flex list-tools" { input class="in" style="flex:1" type="search" name="filter" value=(g.filter) placeholder=(t("Filter the list…")) autocomplete="off" hx-post="/dlg/grabber/list" hx-trigger="input changed delay:200ms, search" hx-include="#grab-form [name=filter],#grab-form [name=type_filter]" hx-swap="none";
                     (type_select)
                     button type="button" class="btn sm" hx-post="/dlg/grabber/checkall?on=1" hx-swap="none" { (t("Check all")) }
                     button type="button" class="btn sm" hx-post="/dlg/grabber/checkall?on=0" hx-swap="none" { (t("Uncheck all")) }
                 }
-                (list_markup(g, false))
+                (list_markup(&g, false))
                 div class="out-grid" { (field(&t("Queue"), select("queue", &queues, &queues.first().map(|q| q.0.clone()).unwrap_or_default())))
                     (field(&t("Save all to"), html! {
                         div class="pathbox" id="p-gfolder" {
                             input class="in" type="text" name="folder" placeholder=(t("automatic (by file type)")) autocomplete="off" spellcheck="false";
-                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-gfolder input" hx-target="#p-gfolder input" hx-swap="outerHTML" hx-vals=r#"{"name":"folder"}"# { (icon("folder")) }
+                            button type="button" class="btn" hx-post="/pick/folder" hx-include="#p-gfolder input" hx-target="#p-gfolder input" hx-swap="outerHTML" hx-vals=(format!(r#"{{"name":"folder","__placeholder":"{}"}}"#, t("automatic (by file type)").replace('"', "\\\""))) { (icon("folder")) }
                         }
                     }))
                 }
@@ -241,7 +242,7 @@ async fn open_dialog(State(app): State<Shared>, Query(q): Query<HashMap<String, 
             }))
         }
     };
-    drop(m);
+    drop(g);
     modal(dialog("d-grab", &if links_mode { t("Download all links") } else { t("Site Grabber") }, "xl", Some("/dlg/grabber/close"), body))
 }
 
@@ -276,8 +277,7 @@ async fn explore(State(app): State<Shared>, Form(p): Params) -> Response {
     let finished = Arc::new(AtomicBool::new(false));
     let incoming = Arc::new(Mutex::new(Vec::new()));
     {
-        let mut m = hub(&app);
-        let g = &mut m.grab;
+        let mut g = hub();
         if let Some(c) = g.cancel.take() {
             c.cancel();
         }
@@ -296,25 +296,24 @@ async fn explore(State(app): State<Shared>, Form(p): Params) -> Response {
         grabber::crawl(client, opts, progress, cancel, move |f| sink.lock().unwrap_or_else(|e| e.into_inner()).push(f)).await;
         finished.store(true, Ordering::Relaxed);
     });
-    let m = hub(&app);
-    html! { (status_markup(&m.grab, true)) (list_markup(&m.grab, true)) }.into_response()
+    let g = hub();
+    html! { (status_markup(&g, true)) (list_markup(&g, true)) }.into_response()
 }
 
 async fn stop(State(app): State<Shared>) -> Response {
     {
-        let m = hub(&app);
-        if let Some(c) = m.grab.cancel.clone() {
+        let g = hub();
+        if let Some(c) = g.cancel.clone() {
             c.cancel();
         }
-        m.grab.finished.store(true, Ordering::Relaxed);
+        g.finished.store(true, Ordering::Relaxed);
     }
     poll(State(app)).await
 }
 
 /// Twice a second while exploring: new files and the counters.
-async fn poll(State(app): State<Shared>) -> Response {
-    let mut m = hub(&app);
-    let g = &mut m.grab;
+async fn poll(State(_app): State<Shared>) -> Response {
+    let mut g = hub();
     if !g.exploring {
         return axum::http::StatusCode::NO_CONTENT.into_response();
     }
@@ -334,41 +333,41 @@ async fn poll(State(app): State<Shared>) -> Response {
     if finished {
         g.exploring = false;
     }
-    let list = (had_new || finished).then(|| list_markup(g, true));
-    html! { (status_markup(g, true)) @if let Some(l) = list { (l) } }.into_response()
+    let list = (had_new || finished).then(|| list_markup(&g, true));
+    html! { (status_markup(&g, true)) @if let Some(l) = list { (l) } }.into_response()
 }
 
-async fn list_route(State(app): State<Shared>, Form(p): Params) -> Response {
-    let mut m = hub(&app);
-    m.grab.filter = get(&p, "filter");
-    m.grab.type_filter = get(&p, "type_filter").parse().unwrap_or(0);
-    list_markup(&m.grab, true).into_response()
+async fn list_route(State(_app): State<Shared>, Form(p): Params) -> Response {
+    let mut g = hub();
+    g.filter = get(&p, "filter");
+    g.type_filter = get(&p, "type_filter").parse().unwrap_or(0);
+    list_markup(&g, true).into_response()
 }
 
-async fn toggle(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let mut m = hub(&app);
+async fn toggle(State(_app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let mut g = hub();
     if let Some(i) = q.get("i").and_then(|i| i.parse::<usize>().ok()) {
-        if let Some(it) = m.grab.all.get_mut(i) {
+        if let Some(it) = g.all.get_mut(i) {
             it.checked = !it.checked;
         }
     }
-    let n = m.grab.all.iter().filter(|i| i.checked).count();
+    let n = g.all.iter().filter(|i| i.checked).count();
     html! { div id="grab-count" hx-swap-oob="true" class="muted" { (tf("{} file(s) checked", &[&n])) } }.into_response()
 }
 
-async fn check_all(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn check_all(State(_app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let on = q.get("on").map(|v| v == "1").unwrap_or(false);
-    let mut m = hub(&app);
-    for i in visible(&m.grab) {
-        m.grab.all[i].checked = on;
+    let mut g = hub();
+    for i in visible(&g) {
+        g.all[i].checked = on;
     }
-    list_markup(&m.grab, true).into_response()
+    list_markup(&g, true).into_response()
 }
 
 async fn download(State(app): State<Shared>, Form(p): Params) -> Response {
     let (items, headers) = {
-        let m = hub(&app);
-        (m.grab.all.iter().filter(|i| i.checked).cloned().collect::<Vec<_>>(), m.grab.headers.clone())
+        let g = hub();
+        (g.all.iter().filter(|i| i.checked).cloned().collect::<Vec<_>>(), g.headers.clone())
     };
     if items.is_empty() {
         return html! { div id="grab-msg" hx-swap-oob="true" class="muted" { (msg_err(&t("Check the files you want first"))) } }.into_response();
@@ -404,24 +403,24 @@ async fn download(State(app): State<Shared>, Form(p): Params) -> Response {
     app.wake.notify_waiters();
     // the window stays open for more: what was added is reported
     {
-        let mut m = hub(&app);
-        for it in m.grab.all.iter_mut() {
+        let mut g = hub();
+        for it in g.all.iter_mut() {
             it.checked = false;
         }
     }
-    let m = hub(&app);
+    let g = hub();
     html! {
         div id="grab-msg" hx-swap-oob="true" { (msg_ok(&tf("{} file(s) added to the queue", &[&added]))) }
-        (list_markup(&m.grab, true))
+        (list_markup(&g, true))
     }
     .into_response()
 }
 
-async fn close(State(app): State<Shared>) -> Response {
-    let mut m = hub(&app);
-    if let Some(c) = m.grab.cancel.take() {
+async fn close(State(_app): State<Shared>) -> Response {
+    let mut g = hub();
+    if let Some(c) = g.cancel.take() {
         c.cancel();
     }
-    m.grab.exploring = false;
+    g.exploring = false;
     axum::http::StatusCode::NO_CONTENT.into_response()
 }

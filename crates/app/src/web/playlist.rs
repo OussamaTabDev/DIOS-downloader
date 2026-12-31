@@ -4,7 +4,6 @@ use super::actions::{flag, get, modal, Params};
 use super::ui::*;
 use super::Shared;
 use crate::i18n::{t, tf};
-use crate::state::App;
 use axum::extract::{Form, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get as route_get, post};
@@ -44,8 +43,11 @@ pub struct PlaylistHub {
     folder: String,
 }
 
-fn hub(app: &App) -> std::sync::MutexGuard<'_, super::misc::MiscState> {
-    app.misc.lock().unwrap_or_else(|e| e.into_inner())
+fn hub() -> std::sync::MutexGuard<'static, PlaylistHub> {
+    static HUB: std::sync::OnceLock<std::sync::Mutex<PlaylistHub>> = std::sync::OnceLock::new();
+    HUB.get_or_init(|| std::sync::Mutex::new(PlaylistHub::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn fmt_len(secs: u64) -> String {
@@ -90,13 +92,12 @@ fn status_markup(h: &PlaylistHub, oob: bool) -> Markup {
     }
 }
 
-async fn open_dialog(State(app): State<Shared>) -> Response {
+async fn open_dialog(State(_app): State<Shared>) -> Response {
     // a playlist address in the clipboard is the likely one
     let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
     let clip = clip.trim().to_string();
     let url = if clip.contains("list=") || clip.contains("/playlist") || clip.contains("/@") { clip } else { String::new() };
-    let m = hub(&app);
-    let h = &m.playlist;
+    let h = hub();
     let quality = opts(&["Best quality (MP4)", "1080p", "720p", "480p", "360p", "Audio only (M4A)"]);
     modal(dialog(
         "d-playlist",
@@ -111,12 +112,12 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
                         input class="in" type="text" name="url" value=(url) placeholder=(t("https://…/playlist?list=…")) autocomplete="off" spellcheck="false" data-noselect aria-labelledby="pl-url-label";
                         button type="button" class="btn primary" data-enter hx-post="/dlg/playlist/fetch" hx-include="#pl-form" hx-swap="none" { (t("Get videos")) }
                     }
-                    (status_markup(h, false))
+                    (status_markup(&h, false))
                     div class="row-flex" {
                         button type="button" class="btn sm" hx-post="/dlg/playlist/checkall?on=1" hx-swap="none" { (t("Check all")) }
                         button type="button" class="btn sm" hx-post="/dlg/playlist/checkall?on=0" hx-swap="none" { (t("Uncheck all")) }
                     }
-                    (list_markup(h, false))
+                    (list_markup(&h, false))
                     div class="row-flex" {
                         (field(&t("Quality"), select("quality", &quality, "0")))
                         (field(&t("Files at the same time"), number("parallel", 2, 1, 8)))
@@ -134,15 +135,14 @@ async fn open_dialog(State(app): State<Shared>) -> Response {
     ))
 }
 
-async fn fetch(State(app): State<Shared>, Form(p): Params) -> Response {
+async fn fetch(State(_app): State<Shared>, Form(p): Params) -> Response {
     let url = get(&p, "url");
     let msg = |m: String| html! { div id="pl-msg" hx-swap-oob="true" { (msg_err(&m)) } }.into_response();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return msg(t("Paste the playlist address (https://…/playlist?list=…)"));
     }
     let answer = {
-        let mut m = hub(&app);
-        let h = &mut m.playlist;
+        let mut h = hub();
         h.busy = true;
         h.entries.clear();
         h.status = t("Getting the list of videos… (a few seconds)");
@@ -153,14 +153,13 @@ async fn fetch(State(app): State<Shared>, Form(p): Params) -> Response {
         let r = batiie_engine::ytdlp::playlist(&url).map_err(|e| format!("{e:#}"));
         *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
     });
-    let m = hub(&app);
-    html! { div id="pl-msg" hx-swap-oob="true" {} (status_markup(&m.playlist, true)) (list_markup(&m.playlist, true)) }.into_response()
+    let h = hub();
+    html! { div id="pl-msg" hx-swap-oob="true" {} (status_markup(&h, true)) (list_markup(&h, true)) }.into_response()
 }
 
 async fn poll(State(app): State<Shared>) -> Response {
     let base = app.mgr.settings().dir_for("Video");
-    let mut m = hub(&app);
-    let h = &mut m.playlist;
+    let mut h = hub();
     let taken = h.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(result) = taken else { return axum::http::StatusCode::NO_CONTENT.into_response() };
     h.busy = false;
@@ -176,33 +175,33 @@ async fn poll(State(app): State<Shared>) -> Response {
         }
         Err(e) => h.status = tf("Could not get the list: {}", &[&e]),
     }
-    let out = html! { (status_markup(h, true)) (list_markup(h, true)) (maud::PreEscaped(folder_html)) };
+    let out = html! { (status_markup(&h, true)) (list_markup(&h, true)) (maud::PreEscaped(folder_html)) };
     out.into_response()
 }
 
-async fn toggle(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let mut m = hub(&app);
-    if let Some(e) = q.get("i").and_then(|i| i.parse::<usize>().ok()).and_then(|i| m.playlist.entries.get_mut(i)) {
+async fn toggle(State(_app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let mut h = hub();
+    if let Some(e) = q.get("i").and_then(|i| i.parse::<usize>().ok()).and_then(|i| h.entries.get_mut(i)) {
         e.checked = !e.checked;
     }
-    html! { span id="pl-count" hx-swap-oob="true" { (checked_text(&m.playlist)) } }.into_response()
+    html! { span id="pl-count" hx-swap-oob="true" { (checked_text(&h)) } }.into_response()
 }
 
-async fn check_all(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn check_all(State(_app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let on = q.get("on").map(|v| v == "1").unwrap_or(false);
-    let mut m = hub(&app);
-    for e in m.playlist.entries.iter_mut() {
+    let mut h = hub();
+    for e in h.entries.iter_mut() {
         e.checked = on;
     }
-    html! { (list_markup(&m.playlist, true)) span id="pl-count" hx-swap-oob="true" { (checked_text(&m.playlist)) } }.into_response()
+    html! { (list_markup(&h, true)) span id="pl-count" hx-swap-oob="true" { (checked_text(&h)) } }.into_response()
 }
 
 async fn download(State(app): State<Shared>, Form(p): Params) -> Response {
     let msg = |m: String| html! { div id="pl-msg" hx-swap-oob="true" { (msg_err(&m)) } }.into_response();
     let (chosen, title) = {
-        let m = hub(&app);
-        let c: Vec<(usize, Entry)> = m.playlist.entries.iter().cloned().enumerate().filter(|(_, e)| e.checked).collect();
-        (c, m.playlist.title.clone())
+        let h = hub();
+        let c: Vec<(usize, Entry)> = h.entries.iter().cloned().enumerate().filter(|(_, e)| e.checked).collect();
+        (c, h.title.clone())
     };
     if chosen.is_empty() {
         return msg(t("Check the videos you want first"));

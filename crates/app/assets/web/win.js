@@ -146,8 +146,6 @@
       $$(b.dataset.checkall).forEach((c) => { const checked = b.dataset.state !== '0'; if (c.checked !== checked) { c.checked = checked; changed = true; } });
       if (changed) { const list = b.closest('.tor-file-list'); if (list) htmx.trigger(list, 'change'); }
     }
-    const c = e.target.closest('[data-clear]');
-    if (c) { const i = $(c.dataset.clear); if (i) { i.value = ''; htmx.trigger(i, 'change'); } }
   });
   document.addEventListener('click', (e) => {
     const c = e.target.closest('[data-clear]'); if (c) { const i = $(c.dataset.clear); if (i) { i.value = ''; htmx.trigger(i, 'change'); } }

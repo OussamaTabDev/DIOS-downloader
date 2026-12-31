@@ -197,6 +197,15 @@ button:disabled,.btn:disabled,.tb:disabled{cursor:not-allowed}
 .mt.open{background:var(--select)}
 .mb-sp{flex:1}
 
+.category-toggle{
+  display:none;align-items:center;gap:7px;
+  padding:6px 10px;border:0;border-radius:8px;
+  background:none;color:var(--text);flex:none;
+}
+.category-toggle:hover{background:var(--hover)}
+.category-toggle[aria-expanded="true"]{background:var(--select)}
+.category-toggle .ic{width:18px;height:18px}
+
 .brand{
   display:inline-flex;align-items:center;gap:8px;
   padding:2px 10px 2px 4px;margin-inline-end:4px;
